@@ -35,5 +35,8 @@ data.json
 *.7z
 *.zip
 
+# Generated preload bundle
+src/preload.bundled.js
+
 # Test artifacts
 tests/artifacts/

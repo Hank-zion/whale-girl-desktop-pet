@@ -255,6 +255,10 @@ tests/
 - 不要把 `%APPDATA%` 下的用户数据提交到 Git
 - 不要把 `.env`、日志、截图或日程数据提交到公开仓库
 
+依赖审计说明：`npm audit` 仍会报告 `active-win` 安装期工具链中的 `node-gyp`/`tar` 传递依赖问题；这些库不在应用运行时路径上，但会由 Dependabot 持续跟踪。
+
+安全报告方式见 [SECURITY.md](SECURITY.md)。
+
 ## 贡献
 
 欢迎提 issue 和 PR。提交前请：

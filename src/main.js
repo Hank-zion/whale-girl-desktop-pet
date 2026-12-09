@@ -39,6 +39,8 @@ const ALLOWED_EXTERNAL_URLS = new Set([
   'https://platform.deepseek.com/api_keys',
   'https://api-docs.deepseek.com/'
 ]);
+const APP_URL_RE = /^[a-z][a-z0-9+.-]*:\/\//i;
+const SAFE_APP_URL_RE = /^(https?|steam):\/\//i;
 
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 app.setAppUserModelId('com.whalegirl.pet');
@@ -113,8 +115,17 @@ function findNewerRelease() {
 }
 
 function applyUpdate(target) {
-  const file = String(target || '');
+  const file = path.resolve(String(target || ''));
   if (!file || !fs.existsSync(file)) return { ok: false, error: '更新文件不存在。' };
+  if (!fs.statSync(file).isFile()) return { ok: false, error: '更新文件无效。' };
+  const currentExe = path.resolve(app.getPath('exe'));
+  const releasesRoot = path.dirname(path.dirname(path.dirname(currentExe)));
+  const allowedPrefix = path.join(releasesRoot, 'release-') + path.sep;
+  if (!file.toLowerCase().startsWith(allowedPrefix.toLowerCase())
+      || path.basename(file) !== '鲸小深桌宠.exe'
+      || path.extname(file).toLowerCase() !== '.exe') {
+    return { ok: false, error: '更新文件不在受信任的版本目录里。' };
+  }
   const targetDir = path.dirname(file);
   try {
     const shortcut = path.join(app.getPath('desktop'), '鲸小深（新版）.lnk');
@@ -1014,8 +1025,8 @@ function readCustomApps() {
       .filter((item) => item && typeof item.id === 'string' && typeof item.label === 'string' && typeof item.path === 'string')
       .filter((item) => {
         const target = String(item.path);
-        if (/^shell:AppsFolder\\/i.test(target)) return true;
-        if (/^[a-z][a-z0-9+.-]*:\/\//i.test(target)) return true;
+        if (/^shell:AppsFolder\\/i.test(target)) return !/:\/\//i.test(target);
+        if (APP_URL_RE.test(target)) return SAFE_APP_URL_RE.test(target);
         return /\.(exe|lnk)$/i.test(target) && fs.existsSync(target);
       })
       .slice(0, 500)
@@ -1125,7 +1136,10 @@ async function scanCustomApps() {
     const startApps = await listStartApps();
     for (const entry of startApps) {
       if (!entry || !entry.AppID) continue;
-      add(entry.Name, `shell:AppsFolder\\${entry.AppID}`);
+      const appId = String(entry.AppID);
+      if (APP_URL_RE.test(appId) && !SAFE_APP_URL_RE.test(appId)) continue;
+      const target = APP_URL_RE.test(appId) ? appId : `shell:AppsFolder\\${appId}`;
+      add(entry.Name, target);
     }
   } catch {
     // Start-menu shortcuts are still useful without Get-StartApps
@@ -1626,10 +1640,10 @@ function createMainWindow() {
     skipTaskbar: true,
     show: false,
     webPreferences: {
-      preload: path.join(__dirname, 'preload.js'),
+      preload: path.join(__dirname, 'preload.bundled.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
       devTools: process.argv.includes('--dev')
     }
   });
@@ -2115,7 +2129,10 @@ function registerIpc() {
       lastControlAt = now;
       try {
         const targetPath = String(target.path);
-        if (/^[a-z][a-z0-9+.-]*:\/\//i.test(targetPath)) {
+        if (APP_URL_RE.test(targetPath)) {
+          if (!SAFE_APP_URL_RE.test(targetPath)) {
+            return { ok: false, error: '不允许打开这个链接协议。' };
+          }
           await shell.openExternal(targetPath);
           auditControl({ type: 'open_custom_app', args: { id, label: target.label }, ok: true });
           return { ok: true, message: `已打开${target.label}` };
