@@ -37,7 +37,7 @@
 ## 快速开始
 
 ```bash
-git clone <your-repo-url>
+git clone https://github.com/Hank-zion/whale-girl-desktop-pet.git
 cd whale-girl-desktop-pet
 npm install
 npm run dev
