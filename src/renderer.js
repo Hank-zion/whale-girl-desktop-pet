@@ -3229,7 +3229,7 @@ function interactWithPet(event) {
   createClickParticles();
 
   if (zone === 'head' && life.pats > 0 && life.pats % 5 === 0) {
-    setTimeout(() => showSpeech(`今天已经摸我 ${life.pats} 次了。`, 3200), 900);
+    setTimeout(() => showSpeech(`到现在已经摸我 ${life.pats} 次了。`, 3200), 900);
   }
 }
 
