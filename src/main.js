@@ -1,0 +1,2635 @@
+const { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, screen, shell, safeStorage, session, globalShortcut, powerMonitor, Notification, desktopCapturer, dialog, clipboard } = require('electron');
+const { spawn, execFile } = require('child_process');
+const path = require('path');
+const fs = require('fs');
+const crypto = require('crypto');
+const { SYSTEM_PROMPT } = require('./persona');
+const { MODELS, requestDeepSeek, requestDeepSeekMessage, friendlyError } = require('./deepseek');
+
+const WINDOW_WIDTH = 440;
+const WINDOW_HEIGHT = 760;
+const COMPACT_WIDTH = 300;
+const COMPACT_HEIGHT = 420;
+const QUICK_TALK_SHORTCUT = 'CommandOrControl+Alt+Space';
+const MUTE_SHORTCUT = 'CommandOrControl+Alt+M';
+const CLIPBOARD_SHORTCUT = 'CommandOrControl+Alt+C';
+const VOICE_SHORTCUT = 'CommandOrControl+Alt+V';
+const QUICK_NOTE_SHORTCUT = 'CommandOrControl+Alt+N';
+const ASR_URL = 'https://api.deepseek.com/v1/tools/asr';
+const TTS_URL = 'https://api.deepseek.com/v1/tools/tts';
+const VOICES = ['stella', 'tide'];
+const VOICE_ENGINES = ['edge', 'deepseek'];
+const VOICE_RATES = ['0.8', '1.0', '1.2'];
+const TTS_CACHE_LIMIT = 40 * 1024 * 1024;
+const EDGE_VOICES = [
+  { id: 'zh-CN-XiaoxiaoNeural', label: '晓晓 · 温柔女声' },
+  { id: 'zh-CN-XiaoyiNeural', label: '晓伊 · 活泼女声' },
+  { id: 'zh-CN-YunxiNeural', label: '云希 · 少年音' },
+  { id: 'zh-CN-YunjianNeural', label: '云健 · 男声' },
+  { id: 'zh-CN-YunyangNeural', label: '云扬 · 播音男声' },
+  { id: 'zh-CN-YunxiaNeural', label: '云夏 · 少年音' },
+  { id: 'zh-CN-liaoning-XiaobeiNeural', label: '晓北 · 东北女声' },
+  { id: 'zh-CN-shaanxi-XiaoniNeural', label: '晓妮 · 陕西女声' },
+  { id: 'zh-HK-HiuMaanNeural', label: '曉曼 · 粤语女声' },
+  { id: 'zh-TW-HsiaoChenNeural', label: '曉臻 · 台湾女声' }
+];
+const DEFAULT_EDGE_VOICE = EDGE_VOICES[0].id;
+const { MsEdgeTTS, OUTPUT_FORMAT } = require('msedge-tts');
+const ALLOWED_EXTERNAL_URLS = new Set([
+  'https://platform.deepseek.com/api_keys',
+  'https://api-docs.deepseek.com/'
+]);
+
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+app.setAppUserModelId('com.whalegirl.pet');
+
+if (process.env.PET_TEST === '1') {
+  app.setPath('userData', path.join(app.getPath('temp'), `whale-pet-phase0-test-${process.pid}`));
+}
+
+installErrorLogging();
+
+let mainWindow = null;
+let tray = null;
+let isQuitting = false;
+let dragTimer = null;
+let dragOffset = null;
+let isAlwaysOnTop = true;
+let isCompact = true;
+let controlEnabled = false;
+let lastControlAt = 0;
+let cursorTimer = null;
+let topmostTimer = null;
+let foregroundProcess = null;
+let foregroundBuffer = '';
+let lastForeground = { app: '', title: '', pid: 0 };
+let hiddenForFullscreen = false;
+let agentStateFile = '';
+let lastAgentState = { status: 'idle', message: '' };
+let positionTimer = null;
+
+function settingsPath() {
+  return path.join(app.getPath('userData'), 'settings.json');
+}
+
+function lifePath() {
+  return path.join(app.getPath('userData'), 'life.json');
+}
+
+function actionsPath() {
+  return path.join(app.getPath('userData'), 'actions.jsonl');
+}
+
+function compareVersions(a, b) {
+  const left = String(a).split('.').map((part) => Number(part) || 0);
+  const right = String(b).split('.').map((part) => Number(part) || 0);
+  for (let index = 0; index < Math.max(left.length, right.length); index += 1) {
+    const diff = (left[index] || 0) - (right[index] || 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
+function findNewerRelease() {
+  const current = app.getVersion();
+  const releaseDir = path.dirname(path.dirname(app.getPath('exe')));
+  const projectDir = path.dirname(releaseDir);
+  let best = null;
+  try {
+    for (const entry of fs.readdirSync(projectDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const match = entry.name.match(/^release-(\d+\.\d+\.\d+)$/);
+      if (!match || compareVersions(match[1], current) <= 0) continue;
+      const candidate = path.join(projectDir, entry.name, 'win-unpacked', '鲸小深桌宠.exe');
+      if (!fs.existsSync(candidate)) continue;
+      if (!best || compareVersions(match[1], best.version) > 0) {
+        best = { version: match[1], path: candidate };
+      }
+    }
+  } catch {
+    // no sibling releases available
+  }
+  return { ok: true, current, available: Boolean(best), version: best?.version || '', path: best?.path || '' };
+}
+
+function applyUpdate(target) {
+  const file = String(target || '');
+  if (!file || !fs.existsSync(file)) return { ok: false, error: '更新文件不存在。' };
+  const targetDir = path.dirname(file);
+  try {
+    const shortcut = path.join(app.getPath('desktop'), '鲸小深（新版）.lnk');
+    shell.writeShortcutLink(shortcut, 'update', { target: file, cwd: targetDir });
+  } catch {
+    // optional
+  }
+  const child = spawn(file, [], { detached: true, stdio: 'ignore' });
+  child.unref();
+  app.quit();
+  return { ok: true };
+}
+
+function agentStatePath() {
+  return path.join(app.getPath('userData'), 'agent-state.json');
+}
+
+function logDir() {
+  return path.join(app.getPath('userData'), 'logs');
+}
+
+function logFilePath() {
+  return path.join(logDir(), 'main.log');
+}
+
+function writeLog(level, message, meta = '') {
+  try {
+    fs.mkdirSync(logDir(), { recursive: true });
+    const file = logFilePath();
+    try {
+      if (fs.existsSync(file) && fs.statSync(file).size > 1.5 * 1024 * 1024) {
+        fs.renameSync(file, `${file}.1`);
+      }
+    } catch {
+      // ignore rotation failures
+    }
+    const line = `${new Date().toISOString()} [${String(level || 'info').toUpperCase()}] ${String(message || '')}${meta ? ` ${meta}` : ''}\n`;
+    fs.appendFileSync(file, line, 'utf8');
+  } catch {
+    // logging must never break the app
+  }
+}
+
+function installErrorLogging() {  process.on('uncaughtException', (error) => {
+    writeLog('fatal', error?.stack || String(error));
+  });
+  process.on('unhandledRejection', (reason) => {
+    writeLog('error', 'unhandledRejection', reason?.stack || String(reason));
+  });
+  app.on('render-process-gone', (_event, _contents, details) => {
+    writeLog('error', 'render-process-gone', JSON.stringify(details || {}));
+  });
+  app.on('child-process-gone', (_event, details) => {
+    writeLog('error', 'child-process-gone', JSON.stringify(details || {}));
+  });
+  app.on('web-contents-created', (_event, contents) => {
+    contents.on('console-message', (_e, level, message, line, sourceId) => {
+      if (level >= 2) writeLog('renderer-console', `${message} (${sourceId}:${line})`);
+    });
+  });
+  writeLog('info', 'app starting', `version=${app.getVersion()} platform=${process.platform} arch=${process.arch}`);
+}
+
+function memoryPath() {
+  return path.join(app.getPath('userData'), 'memory.json');
+}
+
+function remindersPath() {
+  return path.join(app.getPath('userData'), 'reminders.json');
+}
+
+const reminderTimers = new Map();
+
+function readReminders() {
+  try {
+    const data = JSON.parse(fs.readFileSync(remindersPath(), 'utf8'));
+    return Array.isArray(data?.reminders) ? data.reminders : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeReminders(reminders) {
+  try {
+    fs.writeFileSync(remindersPath(), JSON.stringify({ reminders: reminders.slice(-50) }, null, 2), 'utf8');
+  } catch {
+    // ignore persistence failures
+  }
+}
+
+function fireReminder(id) {
+  const reminders = readReminders();
+  const reminder = reminders.find((item) => item.id === id && !item.fired);
+  if (!reminder) return;
+  reminder.fired = true;
+  writeReminders(reminders);
+  reminderTimers.delete(id);
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('ui:reminder', reminder);
+  }
+  try {
+    if (Notification.isSupported()) {
+      new Notification({
+        title: '鲸小深提醒',
+        body: reminder.text || '时间到了。',
+        silent: false
+      }).show();
+    }
+  } catch {
+    // notification is optional
+  }
+}
+
+function scheduleReminder(reminder) {
+  if (!reminder?.id || !reminder.dueAt) return;
+  const delay = Math.max(0, reminder.dueAt - Date.now());
+  if (delay === 0) {
+    setTimeout(() => fireReminder(reminder.id), 800);
+    return;
+  }
+  const timer = setTimeout(() => fireReminder(reminder.id), Math.min(delay, 2147480000));
+  if (typeof timer.unref === 'function') timer.unref();
+  reminderTimers.set(reminder.id, timer);
+}
+
+function createReminder({ dueAt, text }) {
+  const due = Number(dueAt);
+  if (!Number.isFinite(due) || due <= Date.now() || due > Date.now() + 7 * 24 * 60 * 60 * 1000) {
+    return { ok: false, error: '提醒时间需要在未来 7 天内。' };
+  }
+  const content = String(text || '时间到了。').trim().slice(0, 200) || '时间到了。';
+  const reminder = {
+    id: `r-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    dueAt: due,
+    text: content,
+    createdAt: Date.now(),
+    fired: false
+  };
+  const reminders = readReminders();
+  reminders.push(reminder);
+  writeReminders(reminders);
+  scheduleReminder(reminder);
+  return { ok: true, reminder };
+}
+
+function startReminderScheduler() {
+  const reminders = readReminders().filter((item) => !item.fired);
+  for (const reminder of reminders) {
+    if (reminder.dueAt <= Date.now()) {
+      setTimeout(() => fireReminder(reminder.id), 1200);
+    } else {
+      scheduleReminder(reminder);
+    }
+  }
+}
+
+function stopReminderScheduler() {
+  for (const timer of reminderTimers.values()) clearTimeout(timer);
+  reminderTimers.clear();
+}
+
+function readMemory() {
+  try {
+    const data = JSON.parse(fs.readFileSync(memoryPath(), 'utf8'));
+    if (!Array.isArray(data?.facts)) return [];
+    return data.facts
+      .filter((fact) => typeof fact === 'string' && fact.trim())
+      .map((fact) => fact.trim().slice(0, 200))
+      .slice(0, 30);
+  } catch {
+    return [];
+  }
+}
+
+function writeMemory(facts) {
+  fs.writeFileSync(memoryPath(), JSON.stringify({ facts: facts.slice(0, 30) }, null, 2), {
+    encoding: 'utf8',
+    mode: 0o600
+  });
+}
+
+const AGENT_TOOLS = [
+  {
+    type: 'function',
+    function: {
+      name: 'web_search',
+      description: 'Search the web for current information. Use when the user asks about news, facts, people, products, or anything you are unsure about.',
+      parameters: {
+        type: 'object',
+        properties: { query: { type: 'string', description: 'Search query, under 200 characters' } },
+        required: ['query']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'fetch_url',
+      description: 'Open a public web page and return its cleaned text. Use after web_search to read details and quote sources.',
+      parameters: {
+        type: 'object',
+        properties: { url: { type: 'string', description: 'Public http(s) URL' } },
+        required: ['url']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'list_files',
+      description: 'List files in the user\'s Documents/鲸小深 folder.',
+      parameters: { type: 'object', properties: {} }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'read_file',
+      description: 'Read a text file from the user\'s Documents/鲸小深 folder. Use a relative path returned by list_files.',
+      parameters: {
+        type: 'object',
+        properties: { path: { type: 'string', description: 'Relative path inside Documents/鲸小深' } },
+        required: ['path']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'open_app',
+      description: 'Open a whitelisted Windows application. Only use when the user explicitly asks to open it.',
+      parameters: {
+        type: 'object',
+        properties: {
+          app: {
+            type: 'string',
+            enum: ['chrome', 'edge', 'notepad', 'explorer', 'calculator', 'douyin', 'wechat', 'qq', 'vscode', 'steam', 'spotify', 'blender', 'word', 'excel', 'powerpoint', 'wps', 'terminal', 'task_manager']
+          }
+        },
+        required: ['app']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'remember',
+      description: 'Save a durable preference or fact about the user. Use only when the user asks you to remember something.',
+      parameters: {
+        type: 'object',
+        properties: { fact: { type: 'string', description: 'One concise fact, under 200 characters' } },
+        required: ['fact']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'get_context',
+      description: 'Get the current foreground app and window title on the user\'s desktop.',
+      parameters: { type: 'object', properties: {} }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'set_reminder',
+      description: 'Set a local reminder after a number of minutes. Use when the user asks to be reminded or called.',
+      parameters: {
+        type: 'object',
+        properties: {
+          minutes: { type: 'number', description: 'Minutes from now, between 1 and 10080' },
+          text: { type: 'string', description: 'What to remind the user about' }
+        },
+        required: ['minutes', 'text']
+      }
+    }
+  }
+];
+
+function agentFilesRoot() {
+  const root = path.join(app.getPath('documents'), '鲸小深');
+  try {
+    fs.mkdirSync(root, { recursive: true });
+  } catch {
+    // ignore; a missing folder is reported by the tools
+  }
+  return root;
+}
+
+const AGENT_TOOL_LABELS = {
+  web_search: '搜索网页',
+  fetch_url: '读取网页',
+  list_files: '查看文件',
+  read_file: '读取文件',
+  open_app: '打开应用',
+  remember: '记下来',
+  get_context: '查看当前应用',
+  set_reminder: '设置提醒'
+};
+
+const AGENT_TASK_TOOLS = AGENT_TOOLS.filter((tool) => tool.function?.name !== 'open_app');
+
+function decodeHtml(value) {
+  return String(value)
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/<[^>]+>/g, '')
+    .trim();
+}
+
+function isPrivateHost(hostname) {
+  const host = String(hostname || '').toLowerCase();
+  return (
+    host === 'localhost' ||
+    host === '0.0.0.0' ||
+    host === '::1' ||
+    /^127\./.test(host) ||
+    /^10\./.test(host) ||
+    /^192\.168\./.test(host) ||
+    /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
+    /^169\.254\./.test(host)
+  );
+}
+
+async function agentFetchUrl(rawUrl) {
+  let url;
+  try {
+    url = new URL(String(rawUrl || '').trim());
+  } catch {
+    return { ok: false, error: '网址格式不正确。' };
+  }
+  if (!['http:', 'https:'].includes(url.protocol) || isPrivateHost(url.hostname)) {
+    return { ok: false, error: '只能读取公网 http/https 页面。' };
+  }
+  try {
+    const response = await fetch(url.href, {
+      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
+      signal: AbortSignal.timeout(15000)
+    });
+    const finalUrl = response.url || url.href;
+    try {
+      if (isPrivateHost(new URL(finalUrl).hostname)) return { ok: false, error: '不能读取内网地址。' };
+    } catch {
+      // ignore malformed final URL
+    }
+    if (!response.ok) return { ok: false, error: `网页读取失败（${response.status}）。` };
+    const type = String(response.headers.get('content-type') || '');
+    if (!/text\/html|text\/plain|application\/json|application\/xml/i.test(type)) {
+      return { ok: false, error: '这个链接不是可读文本页面。' };
+    }
+    const raw = await response.text();
+    const title = decodeHtml((raw.match(/<title[^>]*>([\s\S]*?)<\/title>/i) || [])[1] || '');
+    const cleaned = decodeHtml(
+      raw
+        .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+        .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+        .replace(/<[^>]+>/g, ' ')
+    ).replace(/\s+/g, ' ').trim();
+    if (!cleaned) return { ok: false, error: '页面没有可读正文。' };
+    return {
+      ok: true,
+      url: finalUrl,
+      title: title.slice(0, 160),
+      content: cleaned.slice(0, 8000)
+    };
+  } catch {
+    return { ok: false, error: '读取网页失败，请检查网络。' };
+  }
+}
+
+async function agentWebSearch(query) {
+  const text = String(query || '').trim().slice(0, 200);
+  if (!text) return { ok: false, error: '搜索词为空。' };
+  try {
+    const response = await fetch(`https://www.bing.com/search?q=${encodeURIComponent(text)}&format=rss`, {
+      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
+      signal: AbortSignal.timeout(12000)
+    });
+    if (!response.ok) return { ok: false, error: `搜索失败（${response.status}）。` };
+    const xml = await response.text();
+    const results = [];
+    const itemRe = /<item>([\s\S]*?)<\/item>/gi;
+    let match;
+    while ((match = itemRe.exec(xml)) && results.length < 5) {
+      const item = match[1];
+      const title = (item.match(/<title>([\s\S]*?)<\/title>/i) || [])[1] || '';
+      const link = (item.match(/<link>([\s\S]*?)<\/link>/i) || [])[1] || '';
+      const description = (item.match(/<description>([\s\S]*?)<\/description>/i) || [])[1] || '';
+      if (title && link) {
+        results.push({
+          title: decodeHtml(title.replace(/<!\[CDATA\[|\]\]>/g, '')),
+          url: decodeHtml(link.replace(/<!\[CDATA\[|\]\]>/g, '')),
+          snippet: decodeHtml(description.replace(/<!\[CDATA\[|\]\]>/g, '')).slice(0, 300)
+        });
+      }
+    }
+    if (!results.length) return { ok: false, error: '没有搜到结果。' };
+    return { ok: true, query: text, results };
+  } catch {
+    return { ok: false, error: '联网搜索失败，请检查网络。' };
+  }
+}
+
+function agentListFiles() {
+  const root = agentFilesRoot();
+  try {
+    return {
+      ok: true,
+      files: fs.readdirSync(root, { withFileTypes: true })
+        .filter((entry) => entry.isFile())
+        .slice(0, 100)
+        .map((entry) => entry.name)
+    };
+  } catch {
+    return { ok: false, error: '读取文件夹失败。' };
+  }
+}
+
+function agentReadFile(relative) {
+  const root = agentFilesRoot();
+  const target = path.resolve(root, String(relative || ''));
+  if (target !== root && !target.startsWith(root + path.sep)) {
+    return { ok: false, error: '只能读取 Documents/鲸小深 里的文件。' };
+  }
+  try {
+    const stat = fs.statSync(target);
+    if (!stat.isFile()) return { ok: false, error: '不是文件。' };
+    if (stat.size > 100 * 1024) return { ok: false, error: '文件太大（最多 100KB）。' };
+    const content = fs.readFileSync(target, 'utf8');
+    return { ok: true, path: relative, content: content.slice(0, 8000) };
+  } catch {
+    return { ok: false, error: '读取文件失败。' };
+  }
+}
+
+async function agentOpenApp(appName) {
+  if (!controlEnabled) return { ok: false, error: '控制模式未开启，先到设置打开“允许操作电脑”。' };
+  try {
+    const actionModule = require('./action-win');
+    const checked = actionModule.validateAction({ type: 'open_app', args: { app: appName } });
+    if (!checked.ok) return { ok: false, error: checked.error };
+    const result = await actionModule.executeAction(checked.action, {
+      spawn, fs, path, shell, app, nativeImage, screen
+    });
+    auditControl({
+      type: 'open_app',
+      args: checked.action.args,
+      ok: Boolean(result?.ok),
+      error: result?.ok ? undefined : result?.error
+    });
+    return result;
+  } catch {
+    return { ok: false, error: '打开应用失败。' };
+  }
+}
+
+async function runAgentTool(name, args, options = {}) {
+  switch (name) {
+    case 'web_search':
+      return agentWebSearch(args?.query);
+    case 'fetch_url':
+      return agentFetchUrl(args?.url);
+    case 'list_files':
+      return agentListFiles();
+    case 'read_file':
+      return agentReadFile(args?.path);
+    case 'open_app':
+      if (options.background) return { ok: false, error: '后台任务不能打开应用，请在聊天里直接让我打开。' };
+      return agentOpenApp(args?.app);
+    case 'remember': {
+      const fact = typeof args?.fact === 'string' ? args.fact.trim().slice(0, 200) : '';
+      if (!fact) return { ok: false, error: '记忆内容为空。' };
+      const facts = readMemory();
+      if (!facts.includes(fact) && facts.length < 30) {
+        facts.push(fact);
+        writeMemory(facts);
+      }
+      return { ok: true, facts };
+    }
+    case 'get_context':
+      return { ok: true, foreground: lastForeground };
+    case 'set_reminder': {
+      const minutes = Number(args?.minutes);
+      if (!Number.isFinite(minutes) || minutes <= 0) return { ok: false, error: '提醒分钟数无效。' };
+      const text = typeof args?.text === 'string' ? args.text : '时间到了。';
+      return createReminder({ dueAt: Date.now() + minutes * 60 * 1000, text });
+    }
+    default:
+      return { ok: false, error: `未知工具：${name}` };
+  }
+}
+
+function agentTasksPath() {
+  return path.join(app.getPath('userData'), 'agent-tasks.json');
+}
+
+function externalSchedulePath() {
+  const candidates = [
+    path.join(app.getPath('home'), 'Desktop', '日程表', 'data.json'),
+    path.join(app.getPath('desktop'), '日程表', 'data.json')
+  ];
+  return candidates.find((candidate) => {
+    try {
+      return fs.existsSync(candidate);
+    } catch {
+      return false;
+    }
+  }) || '';
+}
+
+function scheduleBridgeDir() {
+  const file = externalSchedulePath();
+  return file ? path.join(path.dirname(file), 'pet_bridge') : '';
+}
+
+let scheduleBridgeHeartbeatTimer = null;
+let scheduleBridgePollTimer = null;
+let lastScheduleEventId = '';
+
+function writeScheduleHeartbeat() {
+  const dir = scheduleBridgeDir();
+  if (!dir) return;
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'heartbeat.json'),
+      JSON.stringify({ ts: Date.now() }),
+      'utf8'
+    );
+  } catch {
+    // the Python app will fall back to its own popup
+  }
+}
+
+function pollScheduleBridge(initial = false) {
+  const dir = scheduleBridgeDir();
+  if (!dir) return;
+  try {
+    const file = path.join(dir, 'events.jsonl');
+    if (!fs.existsSync(file)) return;
+    const lines = fs.readFileSync(file, 'utf8').split(/\r?\n/).filter(Boolean);
+    if (!lines.length) return;
+    const event = JSON.parse(lines[lines.length - 1]);
+    if (!event?.id || event.id === lastScheduleEventId) return;
+    lastScheduleEventId = event.id;
+    if (initial) return;
+    const createdAt = Date.parse(event.createdAt || event.fireAt || '');
+    if (Number.isFinite(createdAt) && Date.now() - createdAt > 5 * 60 * 1000) return;
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('ui:schedule-reminder', event);
+    }
+    try {
+      if (Notification.isSupported()) {
+        new Notification({
+          title: '日程提醒',
+          body: String(event.title || '到点了').slice(0, 120),
+          silent: false
+        }).show();
+      }
+    } catch {
+      // notification is optional
+    }
+  } catch {
+    // ignore partial writes
+  }
+}
+
+function startScheduleBridge() {
+  if (scheduleBridgeHeartbeatTimer) return;
+  const dir = scheduleBridgeDir();
+  if (!dir) return;
+  try {
+    fs.mkdirSync(path.join(dir, 'acks'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'commands'), { recursive: true });
+  } catch {
+    // ignore
+  }
+  writeScheduleHeartbeat();
+  scheduleBridgePollTimer = setInterval(() => pollScheduleBridge(false), 1500);
+  scheduleBridgeHeartbeatTimer = setInterval(writeScheduleHeartbeat, 10000);
+  if (typeof scheduleBridgeHeartbeatTimer.unref === 'function') scheduleBridgeHeartbeatTimer.unref();
+  if (typeof scheduleBridgePollTimer.unref === 'function') scheduleBridgePollTimer.unref();
+  pollScheduleBridge(true);
+}
+
+function stopScheduleBridge() {
+  clearInterval(scheduleBridgeHeartbeatTimer);
+  clearInterval(scheduleBridgePollTimer);
+  scheduleBridgeHeartbeatTimer = null;
+  scheduleBridgePollTimer = null;
+  const dir = scheduleBridgeDir();
+  if (dir) {
+    try {
+      fs.unlinkSync(path.join(dir, 'heartbeat.json'));
+    } catch {
+      // already gone
+    }
+  }
+}
+
+function readExternalSchedule() {  const file = externalSchedulePath();
+  if (!file) return { ok: false, error: '没有找到桌面日程表。' };
+  try {
+    const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!Array.isArray(data?.tasks)) return { ok: false, error: '日程表数据格式不认识。' };
+    const now = new Date();
+    const dateKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const weekday = (now.getDay() + 6) % 7;
+    const minutesNow = now.getHours() * 60 + now.getMinutes();
+    const tasks = data.tasks
+      .filter((task) => {
+        if (!task || typeof task.title !== 'string') return false;
+        if (task.date) return task.date === dateKey;
+        return task.weekday === weekday;
+      })
+      .map((task) => {
+        const hour = Number(task.hour) || 0;
+        const minute = Number(task.minute) || 0;
+        return {
+          title: task.title,
+          note: typeof task.note === 'string' ? task.note : '',
+          hour,
+          minute,
+          minutes: hour * 60 + minute,
+          done: task.done?.[dateKey] === true,
+          color: task.color,
+          remind: task.remind !== false
+        };
+      })
+      .sort((a, b) => a.minutes - b.minutes);
+    if (!tasks.length) return { ok: true, total: 0, done: 0, tasks: [], summary: '每日时刻今天没有安排。' };
+    const done = tasks.filter((task) => task.done).length;
+    const current = tasks.filter((task) => task.minutes <= minutesNow).slice(-1)[0] || null;
+    const next = tasks.find((task) => task.minutes > minutesNow) || null;
+    const upcoming = tasks.filter((task) => task.minutes > minutesNow && !task.done).slice(0, 5);
+    const fmt = (task) => `${String(task.hour).padStart(2, '0')}:${String(task.minute).padStart(2, '0')} ${task.title}`;
+    const lines = [`每日时刻今日日程：已完成 ${done}/${tasks.length}。`];
+    if (current) {
+      lines.push(`正在做：${fmt(current)}${next ? `；下一件 ${fmt(next)}` : ''}。`);
+    }
+    if (upcoming.length) {
+      lines.push(`接下来：${upcoming.map(fmt).join('；')}。`);
+    }
+    return {
+      ok: true,
+      total: tasks.length,
+      done,
+      current,
+      next,
+      tasks,
+      summary: lines.join('\n')
+    };
+  } catch {
+    return { ok: false, error: '读取桌面日程表失败。' };
+  }
+}
+
+function readAgentTasks() {
+  try {
+    const data = JSON.parse(fs.readFileSync(agentTasksPath(), 'utf8'));
+    return Array.isArray(data?.tasks) ? data.tasks : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeAgentTasks(tasks) {
+  try {
+    fs.writeFileSync(agentTasksPath(), JSON.stringify({ tasks: tasks.slice(-30) }, null, 2), 'utf8');
+  } catch {
+    // ignore persistence failures
+  }
+}
+
+let activeAgentTask = null;
+let agentTaskAbort = null;
+
+function saveAgentTask(task) {
+  const tasks = readAgentTasks();
+  const index = tasks.findIndex((item) => item.id === task.id);
+  task.updatedAt = Date.now();
+  if (index >= 0) tasks[index] = task;
+  else tasks.push(task);
+  writeAgentTasks(tasks);
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('ui:agent-task', task);
+  }
+}
+
+function notifyAgentTask(task) {
+  try {
+    if (Notification.isSupported()) {
+      new Notification({
+        title: task.status === 'done' ? '后台任务完成' : '后台任务结束',
+        body: String(task.prompt || task.result || task.error || '').slice(0, 120),
+        silent: false
+      }).show();
+    }
+  } catch {
+    // notification is optional
+  }
+}
+
+async function runAgentTask(task) {
+  activeAgentTask = task;
+  const controller = new AbortController();
+  agentTaskAbort = controller;
+  task.status = 'running';
+  task.progress = '准备中';
+  saveAgentTask(task);
+  try {
+    const apiKey = getApiKey();
+    if (!apiKey) throw Object.assign(new Error('尚未配置 DeepSeek API Key。'), { code: 'NO_KEY' });
+    const settings = readSettings();
+    const messages = [
+      {
+        role: 'system',
+        content: '你是鲸小深的后台任务执行器。先在心里把任务拆成 3-6 步，然后直接调用工具执行，不要只描述计划。最多 8 次工具调用。需要读网页就用 web_search 找链接，再用 fetch_url 读正文；读本地文件只能用 Documents/鲸小深。不要打开应用，不要编造工具结果。最后用中文汇报：做了什么、结果、来源链接（如果有）、失败或不确定的地方。'
+      },
+      { role: 'user', content: task.prompt }
+    ];
+    for (let step = 0; step < 8; step += 1) {
+      if (controller.signal.aborted) {
+        const aborted = new Error('已停止');
+        aborted.code = 'ABORTED';
+        throw aborted;
+      }
+      task.progress = `第 ${step + 1} 步·思考中`;
+      saveAgentTask(task);
+      const result = await requestDeepSeekMessage({
+        apiKey,
+        model: settings.model,
+        messages,
+        tools: AGENT_TASK_TOOLS,
+        signal: controller.signal
+      });
+      const message = result.message;
+      const toolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
+      if (!toolCalls.length) {
+        task.result = message.content || '任务完成。';
+        task.status = 'done';
+        task.progress = '完成';
+        saveAgentTask(task);
+        notifyAgentTask(task);
+        return;
+      }
+      messages.push({ role: 'assistant', content: message.content || '', tool_calls: toolCalls });
+      for (const call of toolCalls) {
+        let args = {};
+        try {
+          args = JSON.parse(call.function?.arguments || '{}');
+        } catch {
+          args = {};
+        }
+        const name = call.function?.name || 'tool';
+        const stepItem = {
+          id: `${task.id}-s-${task.steps.length + 1}`,
+          name,
+          label: AGENT_TOOL_LABELS[name] || name,
+          args,
+          status: 'running',
+          summary: ''
+        };
+        task.steps.push(stepItem);
+        task.progress = `${stepItem.label}…`;
+        saveAgentTask(task);
+        const output = await runAgentTool(name, args, { background: true });
+        stepItem.status = output?.ok === false ? 'error' : 'done';
+        stepItem.summary = output?.ok === false
+          ? String(output.error || '失败').slice(0, 200)
+          : (Array.isArray(output?.files)
+            ? `${output.files.length} 个文件`
+            : (output?.title || output?.url || output?.path || output?.query || output?.foreground?.app || '完成')).slice(0, 200);
+        saveAgentTask(task);
+        messages.push({
+          role: 'tool',
+          tool_call_id: call.id,
+          content: JSON.stringify(output).slice(0, 12000)
+        });
+      }
+    }
+    task.status = 'failed';
+    task.error = '任务步骤超过 8 步，先停在这里。可以重试或把任务拆小。';
+    task.progress = '已停止';
+    saveAgentTask(task);
+    notifyAgentTask(task);
+  } catch (error) {
+    if (error.code === 'ABORTED') {
+      task.status = 'cancelled';
+      task.progress = '已停止';
+    } else {
+      task.status = 'failed';
+      task.error = friendlyError(error);
+      task.progress = '失败';
+    }
+    saveAgentTask(task);
+    notifyAgentTask(task);
+  } finally {
+    activeAgentTask = null;
+    agentTaskAbort = null;
+    setTimeout(() => pumpAgentTasks(), 500);
+  }
+}
+
+function pumpAgentTasks() {
+  if (activeAgentTask) return;
+  const task = readAgentTasks().find((item) => item.status === 'queued');
+  if (task) runAgentTask(task);
+}
+
+function createAgentTask(prompt) {
+  const text = String(prompt || '').trim().slice(0, 500);
+  if (!text) return { ok: false, error: '任务内容是空的。' };
+  const task = {
+    id: `t-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    prompt: text,
+    status: 'queued',
+    progress: '排队中',
+    steps: [],
+    result: '',
+    error: '',
+    createdAt: Date.now(),
+    updatedAt: Date.now()
+  };
+  saveAgentTask(task);
+  pumpAgentTasks();
+  return { ok: true, task };
+}
+
+function cancelAgentTask(id) {
+  const tasks = readAgentTasks();
+  const task = tasks.find((item) => item.id === id);
+  if (!task) return { ok: false, error: '任务不存在。' };
+  if (task.status === 'queued') {
+    task.status = 'cancelled';
+    task.progress = '已取消';
+    saveAgentTask(task);
+    return { ok: true, task };
+  }
+  if (task.status !== 'running') return { ok: false, error: '这个任务已经结束。' };
+  task.status = 'cancelled';
+  task.progress = '正在停止…';
+  saveAgentTask(task);
+  if (agentTaskAbort) agentTaskAbort.abort();
+  return { ok: true, task };
+}
+
+function retryAgentTask(id) {
+  const tasks = readAgentTasks();
+  const task = tasks.find((item) => item.id === id);
+  if (!task) return { ok: false, error: '任务不存在。' };
+  if (task.status === 'running' || task.status === 'queued') return { ok: false, error: '这个任务还在队列里。' };
+  task.status = 'queued';
+  task.progress = '排队中';
+  task.steps = [];
+  task.result = '';
+  task.error = '';
+  task.updatedAt = Date.now();
+  saveAgentTask(task);
+  pumpAgentTasks();
+  return { ok: true, task };
+}
+
+function clearFinishedAgentTasks() {
+  const tasks = readAgentTasks().filter((item) =>
+    item.status === 'queued' || item.status === 'running'
+  );
+  writeAgentTasks(tasks);
+  return { ok: true, tasks };
+}
+
+function startAgentTaskRunner() {
+  const tasks = readAgentTasks();
+  for (const task of tasks) {
+    if (task.status === 'running') {
+      task.status = 'interrupted';
+      task.progress = '上次退出时中断';
+    }
+  }
+  writeAgentTasks(tasks);
+  setTimeout(() => pumpAgentTasks(), 1200);
+}
+
+function customAppsPath() {
+  return path.join(app.getPath('userData'), 'apps.json');
+}
+
+function readCustomApps() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(customAppsPath(), 'utf8'));
+    if (!Array.isArray(raw)) return [];
+    return raw
+      .filter((item) => item && typeof item.id === 'string' && typeof item.label === 'string' && typeof item.path === 'string')
+      .filter((item) => {
+        const target = String(item.path);
+        if (/^shell:AppsFolder\\/i.test(target)) return true;
+        if (/^[a-z][a-z0-9+.-]*:\/\//i.test(target)) return true;
+        return /\.(exe|lnk)$/i.test(target) && fs.existsSync(target);
+      })
+      .slice(0, 500)
+      .map((item) => ({
+        id: item.id.slice(0, 80),
+        label: item.label.slice(0, 20),
+        path: item.path
+      }));
+  } catch {
+    return [];
+  }
+}
+
+function writeCustomApps(apps) {
+  fs.writeFileSync(customAppsPath(), JSON.stringify(apps.slice(0, 500), null, 2), {
+    encoding: 'utf8',
+    mode: 0o600
+  });
+}
+
+function customAppsPublic() {
+  return readCustomApps().map((item) => ({ id: item.id, label: item.label, path: item.path }));
+}
+
+const APP_SKIP_RE = /(^|\s)(uninstall|卸载|readme|帮助|help|website|网站|document|文档|update|更新|repair|修复|license|许可|manual|使用说明)(\s|$)/i;
+
+function cleanAppLabel(value) {
+  return String(value || '')
+    .replace(/\s*-\s*(快捷方式|Shortcut)$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 20);
+}
+
+function shortcutFiles(dir, depth = 0, out = []) {
+  if (depth > 4) return out;
+  try {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        shortcutFiles(full, depth + 1, out);
+      } else if (/\.lnk$/i.test(entry.name)) {
+        out.push(full);
+      }
+    }
+  } catch {
+    // missing or unreadable start-menu folder
+  }
+  return out;
+}
+
+function listStartApps() {
+  return new Promise((resolve) => {
+    const script = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; @(Get-StartApps | Select-Object Name,AppID) | ConvertTo-Json -Compress";
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], {
+      windowsHide: true,
+      timeout: 20000,
+      maxBuffer: 8 * 1024 * 1024,
+      encoding: 'utf8'
+    }, (error, stdout) => {
+      if (error || !stdout || !stdout.trim()) return resolve([]);
+      try {
+        const parsed = JSON.parse(String(stdout).replace(/^\uFEFF/, ''));
+        resolve(Array.isArray(parsed) ? parsed : [parsed]);
+      } catch {
+        resolve([]);
+      }
+    });
+  });
+}
+
+async function scanCustomApps() {
+  const existing = readCustomApps();
+  const seenLabels = new Set(existing.map((item) => item.label.toLowerCase()));
+  const seenPaths = new Set(existing.map((item) => item.path.toLowerCase()));
+  const additions = [];
+
+  const add = (label, target) => {
+    const clean = cleanAppLabel(label);
+    if (!clean || APP_SKIP_RE.test(clean)) return;
+    const key = clean.toLowerCase();
+    const pathKey = String(target).toLowerCase();
+    if (seenLabels.has(key) || seenPaths.has(pathKey)) return;
+    seenLabels.add(key);
+    seenPaths.add(pathKey);
+    additions.push({
+      id: `scan-${crypto.randomBytes(4).toString('hex')}`,
+      label: clean,
+      path: target
+    });
+  };
+
+  const dirs = [
+    process.env.APPDATA && path.join(process.env.APPDATA, 'Microsoft', 'Windows', 'Start Menu', 'Programs'),
+    process.env.ProgramData && path.join(process.env.ProgramData, 'Microsoft', 'Windows', 'Start Menu', 'Programs'),
+    process.env.USERPROFILE && path.join(process.env.USERPROFILE, 'Desktop'),
+    process.env.PUBLIC && path.join(process.env.PUBLIC, 'Desktop')
+  ].filter(Boolean);
+
+  for (const dir of dirs) {
+    for (const file of shortcutFiles(dir)) {
+      add(path.basename(file, '.lnk'), file);
+    }
+  }
+
+  try {
+    const startApps = await listStartApps();
+    for (const entry of startApps) {
+      if (!entry || !entry.AppID) continue;
+      add(entry.Name, `shell:AppsFolder\\${entry.AppID}`);
+    }
+  } catch {
+    // Start-menu shortcuts are still useful without Get-StartApps
+  }
+
+  if (additions.length) {
+    writeCustomApps([...existing, ...additions]);
+  }
+  return { ok: true, added: additions.length, apps: customAppsPublic() };
+}
+
+function auditControl(entry) {
+  try {
+    fs.appendFileSync(actionsPath(), `${JSON.stringify({ at: new Date().toISOString(), ...entry })}\n`, 'utf8');
+  } catch {
+    // 审计失败不阻塞动作
+  }
+}
+
+function normalizeControlPayload(payload) {
+  if (!payload || typeof payload !== 'object') return payload;
+  if (payload.args && typeof payload.args === 'object') return payload;
+  const args = {};
+  for (const key of ['app', 'url', 'direction', 'command']) {
+    if (Object.prototype.hasOwnProperty.call(payload, key)) args[key] = payload[key];
+  }
+  return { type: payload.type, args };
+}
+
+function autoStartPath() {
+  return process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
+}
+
+function getAutoStartState() {
+  if (!app.isPackaged) {
+    return { ok: true, supported: false, enabled: false, path: '' };
+  }
+  try {
+    const path = autoStartPath();
+    const state = app.getLoginItemSettings({ path });
+    return { ok: true, supported: true, enabled: Boolean(state.openAtLogin), path };
+  } catch {
+    return { ok: false, supported: false, enabled: false, error: '读取开机自启状态失败。' };
+  }
+}
+
+function setAutoStartState(enabled) {
+  if (!app.isPackaged) {
+    return { ok: false, supported: false, enabled: false, error: '开机自启只支持打包版。' };
+  }
+  try {
+    const path = autoStartPath();
+    app.setLoginItemSettings({
+      openAtLogin: Boolean(enabled),
+      path,
+      args: []
+    });
+    const state = app.getLoginItemSettings({ path });
+    return { ok: true, supported: true, enabled: Boolean(state.openAtLogin), path };
+  } catch {
+    return { ok: false, supported: false, enabled: false, error: '设置开机自启失败，请检查系统权限。' };
+  }
+}
+
+function readLifeFile() {
+  try {
+    const text = fs.readFileSync(lifePath(), 'utf8');
+    if (text.length > 512 * 1024) return null;
+    const raw = JSON.parse(text);
+    if (!raw || typeof raw !== 'object') return null;
+    const tasks = Array.isArray(raw.tasks)
+      ? raw.tasks
+          .filter((task) => task && typeof task.text === 'string')
+          .slice(0, 50)
+          .map((task) => ({
+            id: String(task.id || `${Date.now()}-${Math.random()}`),
+            text: String(task.text).slice(0, 80),
+            done: Boolean(task.done)
+          }))
+      : [];
+    return { ...raw, tasks };
+  } catch {
+    return null;
+  }
+}
+
+function writeLifeFile(data) {
+  try {
+    if (!data || typeof data !== 'object') return false;
+    fs.writeFileSync(lifePath(), JSON.stringify({ ...data, savedAt: Date.now() }, null, 2), {
+      encoding: 'utf8',
+      mode: 0o600
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function readSettings() {
+  try {
+    const data = JSON.parse(fs.readFileSync(settingsPath(), 'utf8'));
+    const voiceEngine = VOICE_ENGINES.includes(data.voiceEngine) ? data.voiceEngine : 'edge';
+    const edgeVoice = EDGE_VOICES.some((voice) => voice.id === data.edgeVoice)
+      ? data.edgeVoice
+      : DEFAULT_EDGE_VOICE;
+    return {
+      model: MODELS.includes(data.model) ? data.model : MODELS[0],
+      encryptedApiKey: typeof data.encryptedApiKey === 'string' ? data.encryptedApiKey : '',
+      voiceId: VOICES.includes(data.voiceId) ? data.voiceId : VOICES[0],
+      voiceEngine,
+      edgeVoice,
+      voiceRate: VOICE_RATES.includes(String(data.voiceRate)) ? String(data.voiceRate) : '1.0',
+      contextEnabled: data.contextEnabled !== false,
+      localAgentEnabled: data.localAgentEnabled !== false,
+      autoHideFullscreen: data.autoHideFullscreen !== false
+    };
+  } catch {
+    return {
+      model: MODELS[0],
+      encryptedApiKey: '',
+      voiceId: VOICES[0],
+      voiceEngine: 'edge',
+      edgeVoice: DEFAULT_EDGE_VOICE,
+      voiceRate: '1.0',
+      contextEnabled: true,
+      localAgentEnabled: true,
+      autoHideFullscreen: true
+    };
+  }
+}
+
+function writeSettings(settings) {
+  fs.writeFileSync(settingsPath(), JSON.stringify(settings, null, 2), {
+    encoding: 'utf8',
+    mode: 0o600
+  });
+}
+
+async function readClipboardText() {
+  try {
+    let value = clipboard.readText();
+    if (value && typeof value.then === 'function') value = await value;
+    if (typeof value === 'string') return value.trim();
+    if (value === null || value === undefined) return '';
+    return String(value).trim();
+  } catch {
+    return '';
+  }
+}
+
+function getApiKey() {
+  const { encryptedApiKey } = readSettings();
+  if (!encryptedApiKey || !safeStorage.isEncryptionAvailable()) return '';
+  try {
+    return safeStorage.decryptString(Buffer.from(encryptedApiKey, 'base64'));
+  } catch {
+    return '';
+  }
+}
+
+function publicState() {
+  const settings = readSettings();
+  return {
+    alwaysOnTop: isAlwaysOnTop,
+    version: app.getVersion(),
+    hasApiKey: Boolean(getApiKey()),
+    model: settings.model,
+    voiceId: settings.voiceId,
+    voiceEngine: settings.voiceEngine,
+    edgeVoice: settings.edgeVoice,
+    voiceRate: settings.voiceRate,
+    contextEnabled: settings.contextEnabled,
+    localAgentEnabled: settings.localAgentEnabled,
+    autoHideFullscreen: settings.autoHideFullscreen,
+    edgeVoices: EDGE_VOICES.map((voice) => ({ ...voice })),
+    customApps: customAppsPublic(),
+    models: [...MODELS],
+    voices: [...VOICES],
+    keyProtection: safeStorage.isEncryptionAvailable() ? 'system' : 'unavailable'
+  };
+}
+
+function windowStatePath() {
+  return path.join(app.getPath('userData'), 'window-state.json');
+}
+
+function readWindowState() {
+  try {
+    const data = JSON.parse(fs.readFileSync(windowStatePath(), 'utf8'));
+    if (!Number.isFinite(data.x) || !Number.isFinite(data.y)) return null;
+    return { x: Math.round(data.x), y: Math.round(data.y) };
+  } catch {
+    return null;
+  }
+}
+
+function writeWindowState(bounds) {
+  try {
+    fs.writeFileSync(windowStatePath(), JSON.stringify({
+      x: bounds.x,
+      y: bounds.y,
+      width: WINDOW_WIDTH,
+      height: WINDOW_HEIGHT
+    }, null, 2), 'utf8');
+  } catch {
+    // 位置记忆失败不影响使用
+  }
+}
+
+function clampWindowBounds(x, y, width = WINDOW_WIDTH, height = WINDOW_HEIGHT) {
+  const point = { x: x + Math.round(width / 2), y: y + Math.round(height / 2) };
+  const area = screen.getDisplayNearestPoint(point).workArea;
+  const maxX = area.x + area.width - width;
+  const maxY = area.y + area.height - height;
+  return {
+    x: Math.max(area.x, Math.min(x, Math.max(area.x, maxX))),
+    y: Math.max(area.y, Math.min(y, Math.max(area.y, maxY))),
+    width,
+    height
+  };
+}
+
+function compactBoundsFromFull(full) {
+  return {
+    x: full.x + Math.round((WINDOW_WIDTH - COMPACT_WIDTH) / 2),
+    y: full.y + (WINDOW_HEIGHT - COMPACT_HEIGHT),
+    width: COMPACT_WIDTH,
+    height: COMPACT_HEIGHT
+  };
+}
+
+function fullBoundsFromCompact(compact) {
+  return {
+    x: compact.x - Math.round((WINDOW_WIDTH - COMPACT_WIDTH) / 2),
+    y: compact.y - (WINDOW_HEIGHT - COMPACT_HEIGHT),
+    width: WINDOW_WIDTH,
+    height: WINDOW_HEIGHT
+  };
+}
+
+function currentFullBounds() {
+  if (!mainWindow || mainWindow.isDestroyed()) return defaultWindowBounds();
+  const bounds = mainWindow.getBounds();
+  if (isCompact) {
+    return {
+      x: bounds.x - Math.round((WINDOW_WIDTH - COMPACT_WIDTH) / 2),
+      y: bounds.y - (WINDOW_HEIGHT - COMPACT_HEIGHT),
+      width: WINDOW_WIDTH,
+      height: WINDOW_HEIGHT
+    };
+  }
+  return { x: bounds.x, y: bounds.y, width: WINDOW_WIDTH, height: WINDOW_HEIGHT };
+}
+
+function setWindowExpanded(expanded) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const wantCompact = !expanded;
+  if (isCompact === wantCompact) return;
+
+  if (expanded) {
+    const bounds = mainWindow.getBounds();
+    const full = clampWindowBounds(
+      bounds.x - Math.round((WINDOW_WIDTH - COMPACT_WIDTH) / 2),
+      bounds.y - (WINDOW_HEIGHT - COMPACT_HEIGHT)
+    );
+    isCompact = false;
+    writeWindowState(full);
+    mainWindow.setBounds(full);
+  } else {
+    const bounds = mainWindow.getBounds();
+    const full = clampWindowBounds(bounds.x, bounds.y);
+    const compact = compactBoundsFromFull(full);
+    isCompact = true;
+    writeWindowState(full);
+    mainWindow.setBounds(compact);
+  }
+
+  mainWindow.webContents.send('window:mode', { compact: isCompact });
+  raiseWindow();
+}
+
+function defaultWindowBounds() {
+  const workArea = screen.getPrimaryDisplay().workArea;
+  return clampWindowBounds(
+    workArea.x + workArea.width - WINDOW_WIDTH - 28,
+    workArea.y + workArea.height - WINDOW_HEIGHT - 18
+  );
+}
+
+function currentWindowBounds() {
+  if (!mainWindow || mainWindow.isDestroyed()) return defaultWindowBounds();
+  const [x, y] = mainWindow.getPosition();
+  return clampWindowBounds(x, y);
+}
+
+function saveWindowPosition() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  writeWindowState(currentFullBounds());
+}
+
+function queueSaveWindowPosition() {
+  clearTimeout(positionTimer);
+  positionTimer = setTimeout(saveWindowPosition, 450);
+}
+
+function resetWindowPosition() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const full = defaultWindowBounds();
+  writeWindowState(full);
+  const target = isCompact ? compactBoundsFromFull(full) : full;
+  mainWindow.setBounds(target);
+}
+
+function raiseWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (isAlwaysOnTop) mainWindow.setAlwaysOnTop(true, 'screen-saver');
+  mainWindow.moveTop();
+}
+
+function startTopmostWatchdog() {
+  clearInterval(topmostTimer);
+  topmostTimer = setInterval(() => {
+    if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible() || !isAlwaysOnTop) return;
+    try {
+      if (!mainWindow.isAlwaysOnTop()) mainWindow.setAlwaysOnTop(true, 'screen-saver');
+      mainWindow.moveTop();
+    } catch {
+      // ignore transient window errors
+    }
+  }, 30000);
+  if (typeof topmostTimer.unref === 'function') topmostTimer.unref();
+}
+
+let foregroundTimer = null;
+let foregroundActiveWindow = null;
+
+function updateFullscreenVisibility(info) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (readSettings().autoHideFullscreen === false) {
+    if (hiddenForFullscreen) {
+      hiddenForFullscreen = false;
+      mainWindow.showInactive();
+    }
+    return;
+  }
+  const ownerName = String(info?.owner?.name || '');
+  const windowTitle = String(info?.title || '');
+  if (/explorer|Program Manager|Progman|WorkerW|Shell_TrayWnd|资源管理器/i.test(ownerName)
+      || /Program Manager|桌面/i.test(windowTitle)) return;
+  const bounds = info?.bounds;
+  if (!bounds || !bounds.width || !bounds.height) return;
+  let display;
+  try {
+    display = screen.getDisplayMatching({
+      x: bounds.x,
+      y: bounds.y,
+      width: bounds.width,
+      height: bounds.height
+    });
+  } catch {
+    return;
+  }
+  if (!display) return;
+  const fullscreen =
+    bounds.width >= display.bounds.width - 4 &&
+    bounds.height >= display.bounds.height - 4;
+  if (fullscreen) {
+    if (mainWindow.isVisible()) {
+      hiddenForFullscreen = true;
+      mainWindow.hide();
+    }
+  } else if (hiddenForFullscreen) {
+    hiddenForFullscreen = false;
+    mainWindow.showInactive();
+  }
+}
+
+async function pollForeground() {
+  if (!foregroundActiveWindow) {
+    try {
+      const mod = await import('active-win');
+      foregroundActiveWindow = mod.default;
+    } catch {
+      return;
+    }
+  }
+  try {
+    const info = await foregroundActiveWindow();
+    const owner = info?.owner || {};
+    const app = owner.name || (owner.path ? path.basename(owner.path, path.extname(owner.path)) : '');
+    if (!app) return;
+    if (/鲸小深|whale-girl|electron|Electron/i.test(app)) return;
+    updateFullscreenVisibility(info);
+    const title = String(info.title || '').slice(0, 200);
+    const pid = Number(owner.processId) || 0;
+    if (app === lastForeground.app && title === lastForeground.title) return;
+    lastForeground = { app: app.slice(0, 80), title, pid };
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('ui:foreground', lastForeground);
+    }
+  } catch {
+    // ignore transient access errors
+  }
+}
+
+function startForegroundWatcher() {
+  if (foregroundTimer) return;
+  pollForeground();
+  foregroundTimer = setInterval(pollForeground, 3000);
+  if (typeof foregroundTimer.unref === 'function') foregroundTimer.unref();
+}
+
+function stopForegroundWatcher() {
+  clearInterval(foregroundTimer);
+  foregroundTimer = null;
+  foregroundActiveWindow = null;
+}
+
+const AGENT_STATUSES = ['thinking', 'working', 'attention', 'error', 'idle'];
+
+function startAgentWatcher() {
+  if (agentStateFile) return;
+  agentStateFile = agentStatePath();
+  fs.watchFile(agentStateFile, { interval: 1500 }, () => {
+    try {
+      const raw = JSON.parse(fs.readFileSync(agentStateFile, 'utf8'));
+      const status = AGENT_STATUSES.includes(raw?.status) ? raw.status : 'idle';
+      const message = typeof raw?.message === 'string' ? raw.message.slice(0, 160) : '';
+      if (status === lastAgentState.status && message === lastAgentState.message) return;
+      lastAgentState = { status, message };
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('ui:agent-status', lastAgentState);
+      }
+    } catch {
+      // ignore partial writes and malformed files
+    }
+  });
+}
+
+function stopAgentWatcher() {
+  if (!agentStateFile) return;
+  try {
+    fs.unwatchFile(agentStateFile);
+  } catch {
+    // ignore
+  }
+  agentStateFile = '';
+}
+
+function openQuickTalk() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  setWindowExpanded(true);
+  if (!mainWindow.isVisible()) mainWindow.show();
+  mainWindow.focus();
+  raiseWindow();
+  mainWindow.webContents.send('ui:quick-talk');
+}
+
+function registerPermissions() {
+  session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
+    if (permission !== 'media' || !mainWindow || webContents !== mainWindow.webContents) {
+      callback(false);
+      return;
+    }
+    const mediaTypes = Array.isArray(details?.mediaTypes) ? details.mediaTypes : [];
+    callback(mediaTypes.length === 0 || (mediaTypes.includes('audio') && !mediaTypes.includes('video')));
+  });
+  session.defaultSession.setPermissionCheckHandler((webContents, permission) => {
+    return permission === 'media' && Boolean(mainWindow) && webContents === mainWindow.webContents;
+  });
+}
+
+function createMainWindow() {
+  const saved = readWindowState();
+  const fallback = defaultWindowBounds();
+  const full = clampWindowBounds(
+    saved ? saved.x : fallback.x,
+    saved ? saved.y : fallback.y
+  );
+  const compact = compactBoundsFromFull(full);
+  isCompact = true;
+
+  mainWindow = new BrowserWindow({
+    width: COMPACT_WIDTH,
+    height: COMPACT_HEIGHT,
+    x: compact.x,
+    y: compact.y,
+    transparent: true,
+    backgroundColor: '#00000000',
+    frame: false,
+    resizable: false,
+    maximizable: false,
+    minimizable: false,
+    fullscreenable: false,
+    hasShadow: false,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+      devTools: process.argv.includes('--dev')
+    }
+  });
+
+  mainWindow.setAlwaysOnTop(true, 'screen-saver');
+  mainWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  mainWindow.loadFile(
+    path.join(__dirname, 'index.html'),
+    process.argv.includes('--dev') ? { search: 'dev=1' } : undefined
+  );
+  mainWindow.once('ready-to-show', () => {
+    mainWindow.setAlwaysOnTop(true, 'screen-saver');
+    mainWindow.show();
+    mainWindow.moveTop();
+    startCursorBroadcast();
+    startTopmostWatchdog();
+  });
+  mainWindow.webContents.once('did-finish-load', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('window:mode', { compact: isCompact });
+    }
+  });
+  mainWindow.on('close', (event) => {
+    if (!isQuitting) {
+      event.preventDefault();
+      mainWindow.hide();
+    }
+  });
+  mainWindow.on('hide', stopCursorBroadcast);
+  mainWindow.on('show', startCursorBroadcast);
+  mainWindow.on('moved', queueSaveWindowPosition);
+  mainWindow.on('closed', () => {
+    stopCursorBroadcast();
+    mainWindow = null;
+  });
+
+  const { webContents } = mainWindow;
+  webContents.on('will-navigate', (event) => event.preventDefault());
+  webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+}
+
+const CURSOR_NEAR_INTERVAL = 50;
+const CURSOR_FAR_INTERVAL = 250;
+const CURSOR_EDGE_MARGIN = 8;
+
+function startCursorBroadcast() {
+  stopCursorBroadcast();
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  let wasNear = null;
+  const tick = () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (!mainWindow.isVisible()) {
+      wasNear = false;
+      cursorTimer = setTimeout(tick, CURSOR_FAR_INTERVAL);
+      return;
+    }
+    const point = screen.getCursorScreenPoint();
+    const [x, y] = mainWindow.getPosition();
+    const [width, height] = mainWindow.getSize();
+    const near = point.x >= x - CURSOR_EDGE_MARGIN &&
+      point.x <= x + width + CURSOR_EDGE_MARGIN &&
+      point.y >= y - CURSOR_EDGE_MARGIN &&
+      point.y <= y + height + CURSOR_EDGE_MARGIN;
+    if (near) {
+      mainWindow.webContents.send('pet:cursor', {
+        x: point.x - x,
+        y: point.y - y
+      });
+    } else if (wasNear !== false) {
+      mainWindow.webContents.send('pet:cursor', null);
+    }
+    wasNear = near;
+    cursorTimer = setTimeout(tick, near ? CURSOR_NEAR_INTERVAL : CURSOR_FAR_INTERVAL);
+  };
+  tick();
+}
+
+function stopCursorBroadcast() {
+  if (cursorTimer) clearTimeout(cursorTimer);
+  cursorTimer = null;
+}
+
+function createTray() {
+  const transparentAsset = path.join(__dirname, '..', 'assets', 'whale-girl-transparent.png');
+  const fallbackAsset = path.join(__dirname, '..', 'assets', 'whale-girl.png');
+  const iconPath = fs.existsSync(transparentAsset) ? transparentAsset : fallbackAsset;
+  let icon = nativeImage.createFromPath(iconPath);
+  if (!icon.isEmpty()) icon = icon.resize({ width: 32, height: 32 });
+
+  tray = new Tray(icon);
+  tray.setToolTip('鲸小深桌宠');
+  tray.on('click', () => {
+    if (!mainWindow) return;
+    if (mainWindow.isVisible()) mainWindow.hide();
+    else {
+      mainWindow.show();
+      mainWindow.focus();
+      raiseWindow();
+    }
+  });
+  tray.on('balloon-click', () => {
+    if (!mainWindow) return;
+    mainWindow.show();
+    mainWindow.focus();
+    raiseWindow();
+  });
+  tray.setContextMenu(Menu.buildFromTemplate([
+    {
+      label: '显示 / 隐藏鲸小深',
+      click: () => {
+        if (!mainWindow) return;
+        if (mainWindow.isVisible()) mainWindow.hide();
+        else {
+          mainWindow.show();
+          mainWindow.focus();
+          raiseWindow();
+        }
+      }
+    },
+    {
+      label: '保持置顶',
+      type: 'checkbox',
+      checked: isAlwaysOnTop,
+      click: (item) => {
+        if (!mainWindow) return;
+        isAlwaysOnTop = item.checked;
+        mainWindow.setAlwaysOnTop(item.checked, 'screen-saver');
+        if (item.checked) raiseWindow();
+        mainWindow.webContents.send('window:top-changed', item.checked);
+      }
+    },
+    {
+      label: '回到右下角',
+      click: resetWindowPosition
+    },
+    {
+      label: '直接对话',
+      accelerator: QUICK_TALK_SHORTCUT,
+      click: openQuickTalk
+    },
+    { type: 'separator' },
+    {
+      label: '退出',
+      click: () => {
+        isQuitting = true;
+        app.quit();
+      }
+    }
+  ]));
+}
+
+function stopDragging() {
+  if (dragTimer) clearInterval(dragTimer);
+  dragTimer = null;
+  dragOffset = null;
+}
+
+function escapeXml(text) {
+  return String(text).replace(/[<>&'"]/g, (char) => ({
+    '<': '&lt;',
+    '>': '&gt;',
+    '&': '&amp;',
+    "'": '&apos;',
+    '"': '&quot;'
+  }[char]));
+}
+
+function ttsCacheDir() {
+  return path.join(app.getPath('userData'), 'tts-cache');
+}
+
+function ttsCacheKey(engine, voice, rate, text) {
+  return crypto
+    .createHash('sha256')
+    .update(`${engine}|${voice}|${rate}|${text}`)
+    .digest('hex')
+    .slice(0, 32);
+}
+
+function readTtsCache(key) {
+  try {
+    const dir = ttsCacheDir();
+    for (const ext of ['mp3', 'wav']) {
+      const file = path.join(dir, `${key}.${ext}`);
+      if (fs.existsSync(file)) {
+        const audio = fs.readFileSync(file);
+        if (audio.length < 100) continue;
+        return {
+          ok: true,
+          cached: true,
+          audio: audio.toString('base64'),
+          mime: ext === 'mp3' ? 'audio/mpeg' : 'audio/wav'
+        };
+      }
+    }
+  } catch {
+    // cache miss
+  }
+  return null;
+}
+
+function pruneTtsCache() {
+  try {
+    const dir = ttsCacheDir();
+    if (!fs.existsSync(dir)) return;
+    const files = fs.readdirSync(dir)
+      .map((name) => {
+        const file = path.join(dir, name);
+        const stat = fs.statSync(file);
+        return { file, size: stat.size, mtime: stat.mtimeMs };
+      })
+      .sort((a, b) => a.mtime - b.mtime);
+    let total = files.reduce((sum, item) => sum + item.size, 0);
+    for (const item of files) {
+      if (total <= TTS_CACHE_LIMIT) break;
+      try {
+        fs.unlinkSync(item.file);
+        total -= item.size;
+      } catch {
+        // ignore
+      }
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function writeTtsCache(key, result) {
+  try {
+    const dir = ttsCacheDir();
+    fs.mkdirSync(dir, { recursive: true });
+    const ext = result.mime === 'audio/mpeg' ? 'mp3' : 'wav';
+    const file = path.join(dir, `${key}.${ext}`);
+    fs.writeFileSync(file, Buffer.from(result.audio, 'base64'), { mode: 0o600 });
+    pruneTtsCache();
+  } catch {
+    // cache failure must not break speech
+  }
+}
+
+async function speakWithEdge(text, voiceId, rate) {
+  let tts;
+  try {
+    tts = new MsEdgeTTS({ connectionTimeoutMs: 15000, synthesisTimeoutMs: 30000 });
+    await tts.setMetadata(voiceId, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
+    const result = await Promise.resolve(tts.toStream(escapeXml(text), { rate: Number(rate) || 1 }));
+    const stream = result.audioStream || result;
+    const chunks = [];
+    for await (const chunk of stream) {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    }
+    const buffer = Buffer.concat(chunks);
+    if (buffer.length < 100) return { ok: false, error: 'Edge TTS 没有返回音频，稍后再试。' };
+    return {
+      ok: true,
+      audio: buffer.toString('base64'),
+      mime: 'audio/mpeg'
+    };
+  } catch {
+    return { ok: false, error: 'Edge TTS 暂时不可用，请检查网络后再试。' };
+  } finally {
+    try {
+      tts?.close();
+    } catch {
+      // ignore close errors
+    }
+  }
+}
+
+function registerIpc() {
+  ipcMain.handle('app:get-state', () => publicState());
+  ipcMain.handle('foreground:get', () => lastForeground);
+  ipcMain.handle('agent:get', () => lastAgentState);
+  ipcMain.handle('logs:open', () => shell.openPath(logDir()));
+  ipcMain.handle('update:check', () => findNewerRelease());
+  ipcMain.handle('update:apply', (_event, path) => applyUpdate(path));
+  ipcMain.on('logs:write', (_event, payload) => {
+    const level = typeof payload?.level === 'string' ? payload.level.slice(0, 20) : 'renderer';
+    const message = typeof payload?.message === 'string' ? payload.message.slice(0, 4000) : '';
+    if (message) writeLog(level, message);
+  });
+  ipcMain.handle('memory:get', () => readMemory());
+  ipcMain.handle('memory:add', (_event, fact) => {
+    const text = typeof fact === 'string' ? fact.trim().slice(0, 200) : '';
+    if (!text) return { ok: false, error: '记忆内容为空。' };
+    const facts = readMemory();
+    if (facts.includes(text)) return { ok: true, facts };
+    if (facts.length >= 30) return { ok: false, error: '记忆最多 30 条，先删一条。' };
+    facts.push(text);
+    writeMemory(facts);
+    return { ok: true, facts };
+  });
+  ipcMain.handle('memory:remove', (_event, fact) => {
+    const facts = readMemory().filter((item) => item !== fact);
+    writeMemory(facts);
+    return { ok: true, facts };
+  });
+  ipcMain.handle('memory:clear', () => {
+    writeMemory([]);
+    return { ok: true, facts: [] };
+  });
+  ipcMain.handle('reminder:add', (_event, payload) => createReminder(payload || {}));
+  ipcMain.handle('agent-task:create', (_event, prompt) => createAgentTask(prompt));
+  ipcMain.handle('schedule:get', () => readExternalSchedule());
+  ipcMain.handle('schedule:ack', (_event, id) => {
+    const value = String(id || '');
+    if (!/^[\w.-]+$/.test(value)) return { ok: false };
+    const dir = scheduleBridgeDir();
+    if (!dir) return { ok: false };
+    try {
+      const ackDir = path.join(dir, 'acks');
+      fs.mkdirSync(ackDir, { recursive: true });
+      fs.writeFileSync(path.join(ackDir, `${value}.json`), JSON.stringify({ id: value, ts: Date.now() }), 'utf8');
+      return { ok: true };
+    } catch {
+      return { ok: false };
+    }
+  });
+  ipcMain.handle('schedule:action', (_event, payload) => {
+    const taskId = String(payload?.taskId || '');
+    const action = payload?.action;
+    if (!taskId || !['done', 'snooze'].includes(action)) return { ok: false, error: '操作无效。' };
+    const dir = scheduleBridgeDir();
+    if (!dir) return { ok: false, error: '没有连接日程表。' };
+    try {
+      const cmdDir = path.join(dir, 'commands');
+      fs.mkdirSync(cmdDir, { recursive: true });
+      const id = `cmd-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      fs.writeFileSync(path.join(cmdDir, `${id}.json`), JSON.stringify({
+        id,
+        taskId,
+        action,
+        minutes: action === 'snooze' ? 5 : 0,
+        createdAt: Date.now()
+      }), 'utf8');
+      return { ok: true };
+    } catch {
+      return { ok: false, error: '写入日程操作失败。' };
+    }
+  });
+  ipcMain.handle('schedule:add', (_event, payload) => {
+    const title = String(payload?.title || '').trim().slice(0, 80);
+    const dueAt = Number(payload?.dueAt);
+    if (!title || !Number.isFinite(dueAt)) return { ok: false, error: '日程内容无效。' };
+    const dir = scheduleBridgeDir();
+    if (!dir) return { ok: false, error: '没有连接日程表。' };
+    try {
+      const cmdDir = path.join(dir, 'commands');
+      fs.mkdirSync(cmdDir, { recursive: true });
+      const due = new Date(dueAt);
+      const date = `${due.getFullYear()}-${String(due.getMonth() + 1).padStart(2, '0')}-${String(due.getDate()).padStart(2, '0')}`;
+      const id = `cmd-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      fs.writeFileSync(path.join(cmdDir, `${id}.json`), JSON.stringify({
+        id,
+        action: 'add',
+        title,
+        date,
+        hour: due.getHours(),
+        minute: due.getMinutes(),
+        createdAt: Date.now()
+      }), 'utf8');
+      return { ok: true };
+    } catch {
+      return { ok: false, error: '写入日程失败。' };
+    }
+  });
+  ipcMain.handle('agent-task:list', () => readAgentTasks());
+  ipcMain.handle('agent-task:cancel', (_event, id) => cancelAgentTask(id));
+  ipcMain.handle('agent-task:retry', (_event, id) => retryAgentTask(id));
+  ipcMain.handle('agent-task:clear', () => clearFinishedAgentTasks());
+  ipcMain.handle('reminder:list', () => readReminders().filter((item) => !item.fired));
+  ipcMain.handle('reminder:cancel', (_event, id) => {
+    const reminders = readReminders();
+    const next = reminders.filter((item) => item.id !== id);
+    writeReminders(next);
+    const timer = reminderTimers.get(id);
+    if (timer) {
+      clearTimeout(timer);
+      reminderTimers.delete(id);
+    }
+    return { ok: true, reminders: next.filter((item) => !item.fired) };
+  });
+  ipcMain.handle('clipboard:read', async () => (await readClipboardText()).slice(0, 2000));
+
+  ipcMain.handle('life:get', () => readLifeFile());
+
+  ipcMain.handle('life:save', (_event, data) => writeLifeFile(data));
+
+  ipcMain.handle('notify:show', (_event, payload = {}) => {
+    try {
+      const title = String(payload.title || '鲸小深').slice(0, 80);
+      const body = String(payload.body || '').slice(0, 300);
+      if (!body) return false;
+      const iconPath = path.join(__dirname, '..', 'assets', 'whale-girl.png');
+      if (!Notification.isSupported()) {
+        if (tray) {
+          tray.displayBalloon({ title, content: body, icon: iconPath });
+          return true;
+        }
+        return false;
+      }
+      let icon = nativeImage.createFromPath(iconPath);
+      if (icon.isEmpty()) icon = undefined;
+      else icon = icon.resize({ width: 64, height: 64 });
+      const notification = new Notification({ title, body, icon, silent: false });
+      notification.on('click', () => {
+        if (!mainWindow || mainWindow.isDestroyed()) return;
+        mainWindow.show();
+        mainWindow.focus();
+        raiseWindow();
+      });
+      notification.show();
+      return true;
+    } catch {
+      return false;
+    }
+  });
+
+  ipcMain.handle('control:set-enabled', (_event, value) => {
+    controlEnabled = Boolean(value);
+    if (!controlEnabled) lastControlAt = 0;
+    return controlEnabled;
+  });
+
+  ipcMain.handle('autostart:get', () => getAutoStartState());
+
+  ipcMain.handle('autostart:set', (_event, value) => setAutoStartState(Boolean(value)));
+
+  ipcMain.handle('apps:add', async (_event, payload = {}) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, error: '窗口未就绪。' };
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: '选择要加入白名单的应用',
+      properties: ['openFile'],
+      filters: [{ name: '应用程序', extensions: ['exe'] }]
+    });
+    if (result.canceled || !result.filePaths.length) return { ok: false, canceled: true };
+    const appPath = result.filePaths[0];
+    if (!appPath.toLowerCase().endsWith('.exe') || !fs.existsSync(appPath)) {
+      return { ok: false, error: '请选择有效的 exe 文件。' };
+    }
+    const apps = readCustomApps();
+    if (apps.some((item) => item.path.toLowerCase() === appPath.toLowerCase())) {
+      return { ok: false, error: '这个应用已经在白名单里了。' };
+    }
+    const fallbackName = path.basename(appPath, path.extname(appPath)).slice(0, 20);
+    const label = String(payload.name || '').trim().slice(0, 20) || fallbackName;
+    if (apps.some((item) => item.label.toLowerCase() === label.toLowerCase())) {
+      return { ok: false, error: '别名重复了，换一个。' };
+    }
+    if (apps.length >= 20) return { ok: false, error: '最多添加 20 个自定义应用。' };
+    apps.push({
+      id: `custom-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      label,
+      path: appPath
+    });
+    writeCustomApps(apps);
+    return { ok: true, apps: customAppsPublic() };
+  });
+
+  ipcMain.handle('apps:remove', (_event, id) => {
+    if (typeof id !== 'string') return { ok: false, error: '无效的应用。' };
+    const apps = readCustomApps().filter((item) => item.id !== id);
+    writeCustomApps(apps);
+    return { ok: true, apps: customAppsPublic() };
+  });
+
+  ipcMain.handle('apps:scan', async () => scanCustomApps());
+
+  ipcMain.handle('control:run', async (_event, payload = {}) => {
+    if (!controlEnabled) {
+      auditControl({ type: payload?.type || 'unknown', ok: false, error: '控制模式未开启' });
+      return { ok: false, error: '控制模式未开启。' };
+    }
+
+    if (payload?.type === 'open_custom_app') {
+      const id = payload?.args?.id || payload?.id;
+      const target = readCustomApps().find((item) => item.id === id);
+      if (!target) return { ok: false, error: '这个自定义应用不在白名单里。' };
+      const now = Date.now();
+      if (now - lastControlAt < 1200) {
+        return { ok: false, error: '动作太快了，缓一秒再试。' };
+      }
+      lastControlAt = now;
+      try {
+        const targetPath = String(target.path);
+        if (/^[a-z][a-z0-9+.-]*:\/\//i.test(targetPath)) {
+          await shell.openExternal(targetPath);
+          auditControl({ type: 'open_custom_app', args: { id, label: target.label }, ok: true });
+          return { ok: true, message: `已打开${target.label}` };
+        }
+        const viaShell = /^shell:AppsFolder\\/i.test(targetPath) || /\.lnk$/i.test(targetPath);
+        const child = viaShell
+          ? spawn('explorer.exe', [targetPath], { detached: true, stdio: 'ignore', windowsHide: false })
+          : spawn(targetPath, [], { detached: true, stdio: 'ignore', windowsHide: false });
+        await new Promise((resolve, reject) => {
+          child.once('spawn', resolve);
+          child.once('error', reject);
+        });
+        child.unref();
+        auditControl({ type: 'open_custom_app', args: { id, label: target.label }, ok: true });
+        return { ok: true, message: `已打开${target.label}` };
+      } catch {
+        auditControl({ type: 'open_custom_app', args: { id, label: target.label }, ok: false, error: '启动失败' });
+        return { ok: false, error: `打不开${target.label}，检查程序路径。` };
+      }
+    }
+
+    let actionModule;
+    try {
+      actionModule = require('./action-win');
+    } catch {
+      return { ok: false, error: '控制模块未就绪。' };
+    }
+    const checked = actionModule.validateAction(normalizeControlPayload(payload));
+    if (!checked.ok) {
+      auditControl({ type: payload?.type || 'unknown', ok: false, error: checked.error });
+      return { ok: false, error: checked.error };
+    }
+    const now = Date.now();
+    if (now - lastControlAt < 1200) {
+      return { ok: false, error: '动作太快了，缓一秒再试。' };
+    }
+    lastControlAt = now;
+    let result;
+    try {
+      result = await actionModule.executeAction(checked.action, {
+        spawn,
+        shell,
+        desktopCapturer,
+        app,
+        fs,
+        path,
+        nativeImage,
+        screen
+      });
+    } catch (error) {
+      result = { ok: false, error: error?.message || '执行失败。' };
+    }
+    if (result?.ok && checked.action.type === 'open_app' && checked.action.args.app === 'wechat') {
+      setTimeout(() => {
+        try {
+          spawn('powershell.exe', [
+            '-NoProfile',
+            '-NonInteractive',
+            '-WindowStyle',
+            'Hidden',
+            '-Command',
+            "$ws = New-Object -ComObject WScript.Shell; [void]$ws.AppActivate('微信')"
+          ], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+        } catch {
+          // Focus is best-effort; opening the app still succeeded.
+        }
+      }, 900);
+    }
+    auditControl({
+      type: checked.action.type,
+      args: checked.action.args,
+      ok: Boolean(result?.ok),
+      error: result?.ok ? undefined : result?.error
+    });
+    return result;
+  });
+
+  ipcMain.handle('settings:save', (_event, payload = {}) => {
+    const current = readSettings();
+    const model = MODELS.includes(payload.model) ? payload.model : current.model;
+    const voiceId = VOICES.includes(payload.voiceId) ? payload.voiceId : current.voiceId;
+    const voiceEngine = VOICE_ENGINES.includes(payload.voiceEngine) ? payload.voiceEngine : current.voiceEngine;
+    const edgeVoice = EDGE_VOICES.some((voice) => voice.id === payload.edgeVoice)
+      ? payload.edgeVoice
+      : current.edgeVoice;
+    const voiceRate = VOICE_RATES.includes(String(payload.voiceRate))
+      ? String(payload.voiceRate)
+      : current.voiceRate;
+    const contextEnabled = typeof payload.contextEnabled === 'boolean'
+      ? payload.contextEnabled
+      : current.contextEnabled;
+    const localAgentEnabled = typeof payload.localAgentEnabled === 'boolean'
+      ? payload.localAgentEnabled
+      : current.localAgentEnabled;
+    const autoHideFullscreen = typeof payload.autoHideFullscreen === 'boolean'
+      ? payload.autoHideFullscreen
+      : current.autoHideFullscreen;
+    let encryptedApiKey = current.encryptedApiKey;
+
+    if (payload.clearKey) {
+      encryptedApiKey = '';
+    } else if (typeof payload.apiKey === 'string' && payload.apiKey.trim()) {
+      const apiKey = payload.apiKey.trim();
+      if (apiKey.length < 8 || apiKey.length > 512) {
+        return { ok: false, error: 'API Key 长度看起来不正确，请检查后重试。' };
+      }
+      if (!safeStorage.isEncryptionAvailable()) {
+        return { ok: false, error: '当前系统无法加密保存密钥，请升级 Windows 或稍后再试。' };
+      }
+      encryptedApiKey = safeStorage.encryptString(apiKey).toString('base64');
+    }
+
+    writeSettings({ model, encryptedApiKey, voiceId, voiceEngine, edgeVoice, voiceRate, contextEnabled, localAgentEnabled, autoHideFullscreen });
+    return { ok: true, state: publicState() };
+  });
+
+  ipcMain.handle('chat:send', async (_event, payload) => {
+    try {
+      const apiKey = getApiKey();
+      if (!apiKey) return { ok: false, code: 'NO_KEY', error: '尚未配置 DeepSeek API Key。' };
+      const settings = readSettings();
+      const memories = readMemory();
+      const externalSchedule = readExternalSchedule();
+      const sourceMessages = Array.isArray(payload) ? payload : payload?.messages;
+      const context = typeof payload?.context === 'string' ? payload.context.slice(0, 2200) : '';
+      const cleanMessages = Array.isArray(sourceMessages)
+        ? sourceMessages.filter((message) => message && ['user', 'assistant'].includes(message.role)).slice(-12)
+        : [];
+      const now = new Date().toLocaleString('zh-CN', { hour12: false });
+      const systemContent = [
+        SYSTEM_PROMPT,
+        `现在是 ${now}。`,
+        settings.contextEnabled && lastForeground.app
+          ? `用户当前前台应用：${lastForeground.app}（只知道应用名，不要编造窗口内容）。`
+          : '',
+        memories.length ? `用户让你记住的事：\n${memories.map((fact) => `- ${fact}`).join('\n')}` : '',
+        externalSchedule.ok ? externalSchedule.summary : '',
+        settings.localAgentEnabled
+          ? '你可以使用工具：web_search（搜网页）、list_files/read_file（只能读 Documents/鲸小深）、open_app（白名单应用，需要控制模式）、remember（长期记忆）、get_context（当前前台应用）、set_reminder（定时提醒）。只在需要时调用；不要编造工具结果。'
+          : '',
+        context
+      ].filter(Boolean).join('\n\n');
+
+      const apiMessages = [
+        { role: 'system', content: systemContent },
+        ...cleanMessages
+      ];
+
+      if (settings.localAgentEnabled) {
+        const trace = [];
+        let toolsUnsupported = false;
+        for (let step = 0; step < 5; step += 1) {
+          let result;
+          try {
+            result = await requestDeepSeekMessage({
+              apiKey,
+              model: settings.model,
+              messages: apiMessages,
+              tools: AGENT_TOOLS
+            });
+          } catch (error) {
+            if (error.status === 400 && step === 0) {
+              toolsUnsupported = true;
+              break;
+            }
+            throw error;
+          }
+          const message = result.message;
+          const toolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
+          if (!toolCalls.length) {
+            return { ok: true, content: message.content || '', model: result.model, usage: result.usage, tools: trace };
+          }
+          apiMessages.push({ role: 'assistant', content: message.content || '', tool_calls: toolCalls });
+          for (const call of toolCalls) {
+            let args = {};
+            try {
+              args = JSON.parse(call.function?.arguments || '{}');
+            } catch {
+              args = {};
+            }
+            const output = await runAgentTool(call.function?.name, args);
+            trace.push({ name: call.function?.name, args, ok: output.ok !== false });
+            apiMessages.push({
+              role: 'tool',
+              tool_call_id: call.id,
+              content: JSON.stringify(output).slice(0, 12000)
+            });
+          }
+        }
+        if (toolsUnsupported) {
+          const result = await requestDeepSeek({
+            apiKey,
+            model: settings.model,
+            messages: apiMessages
+          });
+          return { ok: true, ...result };
+        }
+      }
+
+      const finalMessages = apiMessages
+        .filter((message) => ['system', 'user', 'assistant'].includes(message.role))
+        .map((message) => ({ role: message.role, content: message.content || '' }));
+      const result = await requestDeepSeek({
+        apiKey,
+        model: settings.model,
+        messages: finalMessages
+      });
+      return { ok: true, ...result };
+    } catch (error) {
+      return { ok: false, code: error.code || 'REQUEST_FAILED', error: friendlyError(error) };
+    }
+  });
+
+  ipcMain.handle('pet:transcribe', async (_event, audioBase64) => {
+    try {
+      const apiKey = getApiKey();
+      if (!apiKey) return { ok: false, code: 'NO_KEY', error: '尚未配置 DeepSeek API Key。' };
+      if (typeof audioBase64 !== 'string' || !audioBase64) {
+        return { ok: false, error: '没有收到录音。' };
+      }
+      if (audioBase64.length > 12 * 1024 * 1024) {
+        return { ok: false, error: '录音太长了，说短一点。' };
+      }
+      const buffer = Buffer.from(audioBase64, 'base64');
+      if (buffer.length < 1000) return { ok: false, error: '录音太短了。' };
+      if (buffer.length > 8 * 1024 * 1024) return { ok: false, error: '录音超过 8MB 了。' };
+
+      const form = new FormData();
+      form.append('file', new Blob([buffer], { type: 'audio/wav' }), 'speech.wav');
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 45000);
+      let response;
+      try {
+        response = await fetch(ASR_URL, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${apiKey}` },
+          body: form,
+          signal: controller.signal
+        });
+      } finally {
+        clearTimeout(timer);
+      }
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        const message = response.status === 401
+          ? 'API Key 无效或已失效，请重新填写。'
+          : (data?.error?.message || `语音识别失败（${response.status}）。`);
+        return { ok: false, status: response.status, error: message };
+      }
+      const text = typeof data.text === 'string' ? data.text.trim() : '';
+      if (!text) return { ok: false, error: '没有听清，再说一次？' };
+      return { ok: true, text: text.slice(0, 2000) };
+    } catch (error) {
+      if (error.name === 'AbortError') return { ok: false, error: '语音识别超时了，再试一次？' };
+      return { ok: false, error: '语音识别失败，请检查网络。' };
+    }
+  });
+
+  ipcMain.handle('pet:speak', async (_event, payload) => {
+    try {
+      const settings = readSettings();
+      const request = typeof payload === 'string' ? { text: payload } : (payload || {});
+      const engine = VOICE_ENGINES.includes(request.engine) ? request.engine : settings.voiceEngine;
+      const voiceId = VOICES.includes(request.voiceId) ? request.voiceId : settings.voiceId;
+      const edgeVoice = EDGE_VOICES.some((voice) => voice.id === request.edgeVoice)
+        ? request.edgeVoice
+        : settings.edgeVoice;
+      const rate = VOICE_RATES.includes(String(request.rate)) ? String(request.rate) : settings.voiceRate;
+      let clean = String(request.text || '').trim();
+      if (!clean) return { ok: false, error: '没有可读的文字。' };
+      if (clean.length > 280) {
+        clean = `${clean.slice(0, 280).replace(/[，。！？；,.!?;][^，。！？；,.!?;]*$/, '')}。`;
+      }
+      const cacheVoice = engine === 'edge' ? edgeVoice : voiceId;
+      const cacheKey = ttsCacheKey(engine, cacheVoice, rate, clean);
+      const cached = readTtsCache(cacheKey);
+      if (cached) return cached;
+
+      if (engine === 'edge') {
+        const result = await speakWithEdge(clean, edgeVoice, rate);
+        if (result.ok) writeTtsCache(cacheKey, result);
+        return result;
+      }
+
+      const apiKey = getApiKey();
+      if (!apiKey) return { ok: false, code: 'NO_KEY', error: '尚未配置 DeepSeek API Key。' };
+
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 30000);
+      let response;
+      try {
+        response = await fetch(TTS_URL, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${apiKey}`
+          },
+          body: JSON.stringify({
+            text: clean,
+            voice_id: voiceId,
+            format: 'wav',
+            filter_markdown: true
+          }),
+          signal: controller.signal
+        });
+      } finally {
+        clearTimeout(timer);
+      }
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        const message = response.status === 401
+          ? 'API Key 无效或已失效，请重新填写。'
+          : response.status === 402
+            ? 'DeepSeek 账户余额不足，请充值后再试。'
+            : response.status === 429
+              ? '请求有点频繁，稍后再试。'
+              : (data?.error?.message || `语音合成失败（${response.status}）。`);
+        return {
+          ok: false,
+          status: response.status,
+          error: message
+        };
+      }
+      const buffer = Buffer.from(await response.arrayBuffer());
+      if (buffer.length < 100) return { ok: false, error: '语音合成没有返回音频。' };
+      const result = {
+        ok: true,
+        audio: buffer.toString('base64'),
+        mime: response.headers.get('content-type') || 'audio/wav'
+      };
+      writeTtsCache(cacheKey, result);
+      return result;
+    } catch (error) {
+      if (error.name === 'AbortError') return { ok: false, error: '语音合成超时了。' };
+      return { ok: false, error: '语音合成失败，请检查网络。' };
+    }
+  });
+
+  ipcMain.handle('window:set-top', (_event, value) => {
+    if (!mainWindow) return false;
+    const nextValue = Boolean(value);
+    isAlwaysOnTop = nextValue;
+    mainWindow.setAlwaysOnTop(nextValue, 'screen-saver');
+    if (nextValue) raiseWindow();
+    return nextValue;
+  });
+
+  ipcMain.handle('window:set-expanded', (_event, value) => {
+    setWindowExpanded(Boolean(value));
+    return !isCompact;
+  });
+
+  ipcMain.handle('window:get-mode', () => ({ compact: isCompact }));
+
+  ipcMain.handle('shell:open-external', async (_event, url) => {
+    if (!ALLOWED_EXTERNAL_URLS.has(url)) return false;
+    await shell.openExternal(url);
+    return true;
+  });
+
+  ipcMain.on('window:hide', () => {
+    if (mainWindow) mainWindow.hide();
+  });
+
+  ipcMain.on('app:quit', () => {
+    isQuitting = true;
+    app.quit();
+  });
+
+  ipcMain.on('pet:ignore-mouse', (_event, ignore) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    mainWindow.setIgnoreMouseEvents(Boolean(ignore), { forward: true });
+  });
+
+  ipcMain.on('pet:drag-start', () => {
+    if (!mainWindow) return;
+    stopDragging();
+    mainWindow.setIgnoreMouseEvents(false);
+    const cursor = screen.getCursorScreenPoint();
+    const [x, y] = mainWindow.getPosition();
+    dragOffset = { x: cursor.x - x, y: cursor.y - y };
+    dragTimer = setInterval(() => {
+      if (!mainWindow || !dragOffset) return;
+      const point = screen.getCursorScreenPoint();
+      const next = clampWindowBounds(
+        point.x - dragOffset.x,
+        point.y - dragOffset.y,
+        isCompact ? COMPACT_WIDTH : WINDOW_WIDTH,
+        isCompact ? COMPACT_HEIGHT : WINDOW_HEIGHT
+      );
+      mainWindow.setPosition(next.x, next.y);
+    }, 16);
+  });
+
+  ipcMain.on('pet:drag-end', () => {
+    stopDragging();
+    saveWindowPosition();
+  });
+}
+
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      mainWindow.show();
+      mainWindow.focus();
+      raiseWindow();
+    }
+  });
+
+  app.whenReady().then(() => {
+    registerIpc();
+    registerPermissions();
+    createMainWindow();
+    createTray();
+    startForegroundWatcher();
+    startAgentWatcher();
+    startReminderScheduler();
+    startAgentTaskRunner();
+    startScheduleBridge();
+    setTimeout(() => {
+      scanCustomApps().then((result) => {
+        if (result.added && mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('ui:apps-updated', result.apps);
+        }
+      }).catch(() => {});
+    }, 3000);
+    const registered = globalShortcut.register(QUICK_TALK_SHORTCUT, openQuickTalk);
+    if (!registered) {
+      console.warn(`全局快捷键 ${QUICK_TALK_SHORTCUT} 注册失败，可双击桌宠直接对话。`);
+    }
+    const muteRegistered = globalShortcut.register(MUTE_SHORTCUT, () => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('ui:toggle-hotword');
+      }
+    });
+    if (!muteRegistered) {
+      console.warn(`全局快捷键 ${MUTE_SHORTCUT} 注册失败，可从设置关闭待命。`);
+    }
+
+    const controlStopRegistered = globalShortcut.register('CommandOrControl+Alt+X', () => {
+      controlEnabled = false;
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('ui:stop-control');
+      }
+    });
+    if (!controlStopRegistered) {
+      console.warn('全局快捷键 CommandOrControl+Alt+X 注册失败，可从设置关闭电脑控制。');
+    }
+
+    const clipboardRegistered = globalShortcut.register(CLIPBOARD_SHORTCUT, async () => {
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      const text = await readClipboardText();
+      if (!text) {
+        mainWindow.webContents.send('ui:clipboard-empty');
+        return;
+      }
+      mainWindow.webContents.send('ui:clipboard', text.slice(0, 2000));
+    });
+    if (!clipboardRegistered) {
+      console.warn(`全局快捷键 ${CLIPBOARD_SHORTCUT} 注册失败。`);
+    }
+    const voiceRegistered = globalShortcut.register(VOICE_SHORTCUT, () => {
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      mainWindow.webContents.send('ui:voice');
+    });
+    if (!voiceRegistered) {
+      console.warn(`全局快捷键 ${VOICE_SHORTCUT} 注册失败。`);
+    }
+    const quickNoteRegistered = globalShortcut.register(QUICK_NOTE_SHORTCUT, () => {
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      mainWindow.webContents.send('ui:quick-note');
+    });
+    if (!quickNoteRegistered) {
+      console.warn(`全局快捷键 ${QUICK_NOTE_SHORTCUT} 注册失败。`);
+    }
+
+    const pauseListening = () => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('system:pause-listening');
+      }
+    };
+    const resumeListening = () => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('system:resume-listening');
+      }
+    };
+    powerMonitor.on('lock-screen', pauseListening);
+    powerMonitor.on('suspend', pauseListening);
+    powerMonitor.on('unlock-screen', resumeListening);
+    powerMonitor.on('resume', resumeListening);
+    screen.on('display-metrics-changed', () => {
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      const bounds = currentWindowBounds();
+      mainWindow.setPosition(bounds.x, bounds.y);
+      writeWindowState(bounds);
+    });
+  });
+}
+
+app.on('will-quit', () => {
+  globalShortcut.unregisterAll();
+  stopForegroundWatcher();
+  stopAgentWatcher();
+  stopReminderScheduler();
+  stopScheduleBridge();
+  if (agentTaskAbort) agentTaskAbort.abort();
+});
+
+app.on('before-quit', () => {
+  isQuitting = true;
+  saveWindowPosition();
+  stopDragging();
+  stopCursorBroadcast();
+});

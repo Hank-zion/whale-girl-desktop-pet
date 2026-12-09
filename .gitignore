@@ -1,0 +1,39 @@
+node_modules/
+release/
+dist/
+out/
+coverage/
+test-results/
+playwright-report/
+*.log
+logs/
+snapshots/
+*.bak
+*.tmp
+*.temp
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Local user data / runtime state
+.env
+.env.*
+settings.json
+apps.json
+life.json
+memory.json
+reminders.json
+agent-tasks.json
+agent-state.json
+window-state.json
+actions.jsonl
+pet_bridge/
+data.json
+*.lnk
+
+# Local snapshots and release archives
+*.7z
+*.zip
+
+# Test artifacts
+tests/artifacts/

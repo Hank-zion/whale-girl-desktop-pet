@@ -1,0 +1,4298 @@
+const byId = (id) => document.getElementById(id);
+
+const elements = {
+  chatPanel: byId('chatPanel'),
+  deskPanel: byId('deskPanel'),
+  settingsPanel: byId('settingsPanel'),
+  messages: byId('messages'),
+  chatForm: byId('chatForm'),
+  chatInput: byId('chatInput'),
+  sendButton: byId('sendButton'),
+  connectionStatus: byId('connectionStatus'),
+  modelSelect: byId('modelSelect'),
+  apiKeyInput: byId('apiKeyInput'),
+  keyStatus: byId('keyStatus'),
+  settingsMessage: byId('settingsMessage'),
+  saveSettings: byId('saveSettings'),
+  speechBubble: byId('speechBubble'),
+  speechText: byId('speechText'),
+  petStage: byId('petStage'),
+  petCharacter: byId('petCharacter'),
+  petMotion: byId('petMotion'),
+  petLook: byId('petLook'),
+  petEmote: byId('petEmote'),
+  petImage: byId('petImage'),
+  petAnimation: byId('petAnimation'),
+  tryMotion: byId('tryMotion'),
+  particleLayer: byId('particleLayer'),
+  toggleTop: byId('toggleTop'),
+  modeBadge: byId('modeBadge'),
+  taskList: byId('taskList'),
+  taskForm: byId('taskForm'),
+  taskInput: byId('taskInput'),
+  taskTime: byId('taskTime'),
+  deskEmpty: byId('deskEmpty'),
+  deskStatus: byId('deskStatus'),
+  agentTaskForm: byId('agentTaskForm'),
+  agentTaskInput: byId('agentTaskInput'),
+  agentTaskList: byId('agentTaskList'),
+  clearAgentTasks: byId('clearAgentTasks'),
+  deskDate: byId('deskDate'),
+  startFocus: byId('startFocus'),
+  wrapUp: byId('wrapUp'),
+  focusChip: byId('focusChip'),
+  focusTime: byId('focusTime'),
+  stopFocus: byId('stopFocus'),
+  quickTalk: byId('quickTalk'),
+  quickForm: byId('quickForm'),
+  quickInput: byId('quickInput'),
+  quickMic: byId('quickMic'),
+  quickSpeakToggle: byId('quickSpeakToggle'),
+  quickExpand: byId('quickExpand'),
+  quickClose: byId('quickClose'),
+  quickStatus: byId('quickStatus'),
+  clipboardActions: byId('clipboardActions'),
+  readClipboard: byId('readClipboard'),
+  quickSend: document.querySelector('.quick-send'),
+  toggleHotword: byId('toggleHotword'),
+  hotwordBadge: byId('hotwordBadge'),
+  toggleVoice: byId('toggleVoice'),
+  voiceEnabled: byId('voiceEnabled'),
+  voiceEngine: byId('voiceEngine'),
+  voiceRate: byId('voiceRate'),
+  edgeVoice: byId('edgeVoice'),
+  edgeVoiceRow: byId('edgeVoiceRow'),
+  deepseekVoiceRow: byId('deepseekVoiceRow'),
+  voiceSelect: byId('voiceSelect'),
+  testVoice: byId('testVoice'),
+  voiceStatus: byId('voiceStatus'),
+  hotwordEnabled: byId('hotwordEnabled'),
+  hotwordStatus: byId('hotwordStatus'),
+  micSensitivity: byId('micSensitivity'),
+  controlEnabled: byId('controlEnabled'),
+  autoStart: byId('autoStart'),
+  customAppName: byId('customAppName'),
+  addCustomApp: byId('addCustomApp'),
+  scanApps: byId('scanApps'),
+  customAppList: byId('customAppList'),
+  contextEnabled: byId('contextEnabled'),
+  currentAppStatus: byId('currentAppStatus'),
+  proactiveEnabled: byId('proactiveEnabled'),
+  autoHideFullscreen: byId('autoHideFullscreen'),
+  agentBadge: byId('agentBadge'),
+  scheduleActions: byId('scheduleActions'),
+  localAgentEnabled: byId('localAgentEnabled'),
+  memoryList: byId('memoryList'),
+  memoryInput: byId('memoryInput'),
+  addMemory: byId('addMemory'),
+  clearMemory: byId('clearMemory'),
+  openLogs: byId('openLogs'),
+  checkUpdate: byId('checkUpdate'),
+  applyUpdate: byId('applyUpdate'),
+  updateStatus: byId('updateStatus'),
+  controlBadge: byId('controlBadge'),
+  controlConfirm: byId('controlConfirm'),
+  controlConfirmTitle: byId('controlConfirmTitle'),
+  controlConfirmDetail: byId('controlConfirmDetail'),
+  controlAllow: byId('controlAllow'),
+  controlCancel: byId('controlCancel'),
+  notificationsEnabled: byId('notificationsEnabled'),
+  petToolbar: document.querySelector('.pet-toolbar')
+};
+
+const persona = window.pet.getPersona();
+const SECRETARY = persona.secretary || {};
+const conversation = [];
+let agentTasks = [];
+let appState = { alwaysOnTop: true, hasApiKey: false, model: 'deepseek-flash', voiceId: 'stella', voiceEngine: 'edge', edgeVoice: 'zh-CN-XiaoxiaoNeural', voiceRate: '1.0', contextEnabled: true, localAgentEnabled: true, autoHideFullscreen: true, foreground: { app: '', title: '' }, edgeVoices: [], customApps: [], models: [], voices: [] };
+let busy = false;
+let typingElement = null;
+let speechTimer = null;
+let speechPersistent = false;
+let activeScheduleReminder = null;
+let pointerStart = null;
+let dragMoved = false;
+let suppressClick = false;
+let settingsReturn = 'pet';
+let clickTimer = null;
+let longPressTimer = null;
+let dragState = null;
+let ignoreMouseState = false;
+let lastRapidAt = 0;
+let rapidClicks = [];
+let dragEndTimer = null;
+
+const LIFE_KEY = 'whalePet.life.v2';
+const DEFAULT_LIFE = {
+  tasks: [],
+  affinity: 0,
+  pats: 0,
+  totalDone: 0,
+  lastSeen: 0,
+  onboarded: false,
+  lastBrief: '',
+  lastWrap: '',
+  lastNight: '',
+  proactiveDate: '',
+  proactiveCount: 0,
+  speakReplies: false,
+  hotword: false,
+  hotwordHinted: false,
+  wakeOnLaunch: true,
+  micSensitivity: 'normal',
+  notifications: true,
+  lastTaskReminder: '',
+  controlEnabled: false,
+  autoStart: true,
+  proactiveEnabled: true
+};
+
+let life = loadLife();
+let mode = 'work';
+let sleeping = false;
+let dragging = false;
+let petting = false;
+let focusEndsAt = 0;
+let breakUntil = 0;
+let focusTimer = null;
+let idleTimer = null;
+let blinkTimer = null;
+let idleActionTimer = null;
+let actionTimer = null;
+let emoteTimer = null;
+let lastIdleAction = '';
+let previewAnimation = '';
+let previewTimer = null;
+let clipboardDraft = '';
+let memoryFacts = [];
+let agentStatusState = null;
+let lastForegroundApp = '';
+let foregroundStartedAt = 0;
+let lastProactiveAt = 0;
+let proactiveTimer = null;
+let windowExpanded = false;
+let pendingControlAction = null;
+let controlConfirmResolver = null;
+let lifeSaveTimer = null;
+let onboardTimer = null;
+let lastInteraction = Date.now();
+let lastCursor = null;
+let idleLookUntil = 0;
+let quickBusy = false;
+let speakReplies = Boolean(life.speakReplies);
+let audioPlayer = null;
+let isRecording = false;
+let recordChunks = [];
+let mediaStream = null;
+let audioCtx = null;
+let sourceNode = null;
+let processor = null;
+let gainNode = null;
+let recordTimer = null;
+let lastNicknameReply = '';
+let toolbarHideTimer = null;
+let lastHotwordHeard = '';
+let hotwordActive = false;
+let hotwordStarting = false;
+let hotwordBusy = false;
+let hotwordStream = null;
+let hotwordCtx = null;
+let hotwordSource = null;
+let hotwordProcessor = null;
+let hotwordGain = null;
+let hotwordChunks = [];
+let hotwordSpeaking = false;
+let hotwordLastVoiceAt = 0;
+let hotwordStartedAt = 0;
+let micSensitivity = 'normal';
+let hotwordNoiseFloor = 0.006;
+let hotwordThreshold = 0.014;
+let hotwordCalibratingUntil = 0;
+let pendingWakeCommand = false;
+let wakeCommandTimer = null;
+let continuousVoiceActive = false;
+let continuousResumeTimer = null;
+let speechPendingCount = 0;
+
+const MIC_SENSITIVITY_FACTOR = { high: 0.7, normal: 1, low: 1.35 };
+
+function computeHotwordThreshold() {
+  const factor = MIC_SENSITIVITY_FACTOR[micSensitivity] || 1;
+  return Math.min(0.05, Math.max(0.009, hotwordNoiseFloor * 2.3 * factor));
+}
+
+const MODE_TEXT = {
+  work: '工作中',
+  rest: '休息中',
+  night: '有点困',
+  focus: '专注中',
+  sleep: '做梦中'
+};
+
+function clamp(value, min, max) {
+  return Math.max(min, Math.min(max, value));
+}
+
+function pick(items) {
+  if (!Array.isArray(items) || items.length === 0) return '';
+  return items[Math.floor(Math.random() * items.length)];
+}
+
+function line(key) {
+  return pick(SECRETARY[key]) || pick(persona.clickReplies) || '……';
+}
+
+function todayKey(date = new Date()) {
+  return `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}`;
+}
+
+function greetingForNow() {
+  const hour = new Date().getHours();
+  if (hour >= 5 && hour < 9) return '早。今天也一起。';
+  if (hour >= 9 && hour < 12) return '上午好。先看看今天的便签？';
+  if (hour >= 12 && hour < 14) return '中午好。吃过饭了吗？';
+  if (hour >= 14 && hour < 18) return '下午好。要不要先挑一件最急的？';
+  if (hour >= 18 && hour < 23) return '晚上好。今天辛苦了。';
+  return '这么晚还在忙？我陪你一会儿。';
+}
+
+function loadLife() {
+  const base = { ...DEFAULT_LIFE, tasks: [] };
+  try {
+    const raw = JSON.parse(localStorage.getItem(LIFE_KEY) || 'null');
+    if (!raw || typeof raw !== 'object') return base;
+    return {
+      ...base,
+      ...raw,
+      tasks: Array.isArray(raw.tasks)
+        ? raw.tasks
+            .filter((task) => task && typeof task.text === 'string')
+            .slice(0, 30)
+            .map((task) => ({
+              id: String(task.id || `${Date.now()}-${Math.random()}`),
+              text: String(task.text).slice(0, 80),
+              done: Boolean(task.done)
+            }))
+        : []
+    };
+  } catch {
+    return base;
+  }
+}
+
+function saveLife(immediate = false) {
+  clearTimeout(lifeSaveTimer);
+  const write = () => {
+    const snapshot = { ...life, lastSeen: Date.now() };
+    try {
+      localStorage.setItem(LIFE_KEY, JSON.stringify(snapshot));
+    } catch {
+      // 本地存储失败不影响使用
+    }
+    try {
+      window.pet.saveLifeFile(snapshot);
+    } catch {
+      // 固定文件写入失败时仍保留 localStorage
+    }
+  };
+  if (immediate) write();
+  else lifeSaveTimer = setTimeout(write, 250);
+}
+
+function formatTime() {
+  return new Intl.DateTimeFormat('zh-CN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false
+  }).format(new Date());
+}
+
+function notifyDesktop(title, body) {
+  if (life.notifications === false) return;
+  try {
+    window.pet.notify({ title, body });
+  } catch {
+    // 通知失败不影响主流程
+  }
+}
+
+/* ---------------- L1 电脑控制 ---------------- */
+
+function updateControlUI() {
+  const enabled = life.controlEnabled === true;
+  document.body.classList.toggle('control-on', enabled);
+  elements.controlBadge.classList.toggle('is-hidden', !enabled);
+  elements.controlEnabled.checked = enabled;
+  try {
+    window.pet.setControlEnabled(enabled);
+  } catch {
+    // 主进程还没准备好时忽略
+  }
+  if (!enabled) cancelControlConfirm();
+}
+
+function setControlEnabled(enabled, options = {}) {
+  const { persist = true, announce = false } = options;
+  life.controlEnabled = Boolean(enabled);
+  if (persist) saveLife();
+  updateControlUI();
+  if (announce) {
+    showSpeech(life.controlEnabled ? '好，我会按白名单和确认来操作。' : '好，电脑控制已关闭。', 3000);
+  }
+}
+
+async function applyAutoStart(value) {
+  const want = Boolean(value);
+  try {
+    const result = await window.pet.setAutoStart(want);
+    if (!result || !result.ok) {
+      elements.autoStart.checked = !want;
+      elements.settingsMessage.textContent = result?.error || '设置开机自启失败。';
+      elements.settingsMessage.classList.add('error');
+      return false;
+    }
+    life.autoStart = Boolean(result.enabled);
+    elements.autoStart.checked = life.autoStart;
+    saveLife();
+    elements.settingsMessage.textContent = life.autoStart ? '已开启开机自启。' : '已关闭开机自启。';
+    elements.settingsMessage.classList.remove('error');
+    return true;
+  } catch {
+    elements.autoStart.checked = !want;
+    elements.settingsMessage.textContent = '设置开机自启失败。';
+    elements.settingsMessage.classList.add('error');
+    return false;
+  }
+}
+
+function describeControlAction(action) {
+  if (action.type === 'open_url') return `网址：${action.args.url}`;
+  if (action.type === 'open_app') return '只会打开白名单里的应用。';
+  if (action.type === 'lock') return '会立即锁定当前 Windows 账户，需要密码解锁。';
+  if (action.type === 'screenshot') return '会把当前主屏保存到本地，不会上传。';
+  return action.label || '执行这个动作';
+}
+
+function resolveControlConfirm(result) {
+  if (!pendingControlAction || !controlConfirmResolver) return;
+  const resolve = controlConfirmResolver;
+  pendingControlAction = null;
+  controlConfirmResolver = null;
+  elements.controlConfirm.classList.add('is-hidden');
+  resolve(Boolean(result));
+}
+
+function cancelControlConfirm() {
+  if (!pendingControlAction) return;
+  resolveControlConfirm(false);
+}
+
+function confirmControlAction(action) {
+  cancelControlConfirm();
+  pendingControlAction = action;
+  elements.controlConfirmTitle.textContent = action.label || '操作电脑';
+  elements.controlConfirmDetail.textContent = describeControlAction(action);
+  elements.controlConfirm.classList.remove('is-hidden');
+  return new Promise((resolve) => {
+    controlConfirmResolver = resolve;
+  });
+}
+
+async function handleActionCommand(action, source = 'chat') {
+  if (!action) return false;
+
+  if (action.type === 'task_add') {
+    const task = addTask(action.args.text);
+    if (!task) return true;
+    const text = `记下了：${action.args.text}`;
+    addMessage('assistant', text);
+    if (source === 'quick') setQuickStatus(text);
+    showSpeech(text, 3000);
+    return true;
+  }
+
+  if (action.type === 'focus_start') {
+    const requested = Number(action.args.minutes) || 45;
+    const minutes = Math.min(120, Math.max(5, Math.round(requested)));
+    startFocus(minutes);
+    const text = `好，专注 ${minutes} 分钟。`;
+    addMessage('assistant', text);
+    if (source === 'quick') setQuickStatus(text);
+    return true;
+  }
+
+  if (!life.controlEnabled) {
+    const text = '先到设置 → 连接与语音里打开“允许操作电脑”，我才能做这个。';
+    addMessage('assistant', text);
+    if (source === 'quick') setQuickStatus(text, 'error');
+    showSpeech(text, 3600);
+    return true;
+  }
+
+  // The badge follows the saved preference; re-sync the main-process gate
+  // before running so a missed startup IPC can never leave "控制中" lying.
+  try {
+    await window.pet.setControlEnabled(true);
+  } catch {
+    // The action call below will surface the real error.
+  }
+
+  if (action.confirm) {
+    const allowed = await confirmControlAction(action);
+    if (!allowed) {
+      addMessage('assistant', '好，取消。');
+      if (source === 'quick') setQuickStatus('已取消。');
+      return true;
+    }
+  }
+
+  let result;
+  try {
+    result = await window.pet.runControlAction({ type: action.type, args: { ...action.args } });
+  } catch {
+    result = { ok: false, error: '执行失败，请检查系统权限。' };
+  }
+
+  const text = result.ok
+    ? (result.message || `好，${action.label || '完成了'}。`)
+    : `没做成：${result.error || '未知错误'}`;
+  addMessage('assistant', text);
+  if (source === 'quick') setQuickStatus(text, result.ok ? '' : 'error');
+  showSpeech(text, result.ok ? 3200 : 4200);
+  if (speakReplies) speakReply(text);
+  return true;
+}
+
+function scrollToLatest() {
+  requestAnimationFrame(() => {
+    elements.messages.scrollTop = elements.messages.scrollHeight;
+  });
+}
+
+function addMessage(role, content, options = {}) {
+  const { record = true } = options;
+  const message = document.createElement('article');
+  message.className = `message ${role}`;
+
+  const bubble = document.createElement('div');
+  bubble.className = 'message-bubble';
+  bubble.textContent = content;
+
+  const time = document.createElement('span');
+  time.className = 'message-time';
+  time.textContent = role === 'user' ? `你 · ${formatTime()}` : `鲸小深 · ${formatTime()}`;
+
+  message.append(bubble, time);
+  elements.messages.appendChild(message);
+  if (record) conversation.push({ role, content });
+  scrollToLatest();
+  return message;
+}
+
+function showTyping() {
+  removeTyping();
+  typingElement = document.createElement('article');
+  typingElement.className = 'message assistant';
+  const bubble = document.createElement('div');
+  bubble.className = 'message-bubble';
+  const dots = document.createElement('div');
+  dots.className = 'typing-dots';
+  for (let index = 0; index < 3; index += 1) dots.appendChild(document.createElement('i'));
+  bubble.appendChild(dots);
+  typingElement.appendChild(bubble);
+  elements.messages.appendChild(typingElement);
+  scrollToLatest();
+}
+
+function removeTyping() {
+  if (typingElement) typingElement.remove();
+  typingElement = null;
+}
+
+function showSpeech(text, duration) {
+  if (!text) return;
+  clearTimeout(speechTimer);
+  hideScheduleActions();
+  const value = String(text);
+  const isLong = value.length > 160;
+  speechPersistent = isLong;
+  const ms = isLong ? 0 : (duration || Math.min(9000, Math.max(3000, 700 + value.length * 120)));
+  elements.speechText.textContent = value;
+  if (elements.speechText) {
+    elements.speechText.scrollTop = 0;
+  }
+  elements.speechBubble.classList.remove('hidden');
+  if (ms > 0) {
+    speechTimer = setTimeout(() => elements.speechBubble.classList.add('hidden'), ms);
+  }
+}
+
+function showIdleSpeech(text, duration) {
+  if (speechPersistent) return;
+  showSpeech(text, duration);
+}
+
+function hideSpeechBubble() {
+  elements.speechBubble.classList.add('hidden');
+  speechPersistent = false;
+  hideScheduleActions();
+}
+
+function hideScheduleActions() {
+  if (elements.scheduleActions) elements.scheduleActions.classList.add('is-hidden');
+  activeScheduleReminder = null;
+}
+
+function renderMemory() {
+  if (!elements.memoryList) return;
+  elements.memoryList.replaceChildren();
+  if (!memoryFacts.length) {
+    const empty = document.createElement('p');
+    empty.className = 'field-help';
+    empty.textContent = '还没有记忆。可以说“记住：……”或在这里添加。';
+    elements.memoryList.appendChild(empty);
+    return;
+  }
+  for (const fact of memoryFacts) {
+    const row = document.createElement('div');
+    row.className = 'memory-item';
+    const text = document.createElement('span');
+    text.textContent = fact;
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.textContent = '删除';
+    remove.addEventListener('click', async () => {
+      const result = await window.pet.removeMemory(fact);
+      if (result.ok) {
+        memoryFacts = result.facts || [];
+        renderMemory();
+      }
+    });
+    row.append(text, remove);
+    elements.memoryList.appendChild(row);
+  }
+}
+
+async function loadMemory() {
+  try {
+    memoryFacts = await window.pet.getMemory();
+    renderMemory();
+  } catch {
+    memoryFacts = [];
+    renderMemory();
+  }
+}
+
+async function addMemoryFact(text) {
+  const value = String(text || '').trim();
+  if (!value) return { ok: false, error: '记忆内容为空。' };
+  const result = await window.pet.addMemory(value);
+  if (result.ok) {
+    memoryFacts = result.facts || [];
+    renderMemory();
+  }
+  return result;
+}
+
+async function handleMemoryCommand(text) {
+  const match = String(text || '').match(/^(?:记住|记住：|记住:|别忘了)[\s:：]*(.+)$/);
+  if (!match) return '';
+  const fact = match[1].trim();
+  if (!fact) return '要记住什么？说“记住：……”就行。';
+  const result = await addMemoryFact(fact);
+  if (!result.ok) return result.error || '记忆失败。';
+  return `记住了：${fact}`;
+}
+
+const CN_NUMBERS = { 零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 };
+
+function parseChineseNumber(value) {
+  const text = String(value || '').trim();
+  if (/^\d+(?:\.\d+)?$/.test(text)) return Number(text);
+  if (text === '半') return 0.5;
+  if (text === '十') return 10;
+  if (text.startsWith('十')) return 10 + (CN_NUMBERS[text[1]] || 0);
+  if (text.includes('十')) {
+    const [tens, ones] = text.split('十');
+    return (CN_NUMBERS[tens] || 0) * 10 + (ones ? CN_NUMBERS[ones] || 0 : 0);
+  }
+  return CN_NUMBERS[text];
+}
+
+function parseReminder(text) {
+  const raw = String(text || '').trim();
+  if (!raw) return null;
+  const number = '(?:\\d+(?:\\.\\d+)?|半|[零〇一二两三四五六七八九十]+)';
+  const unit = '(?:秒钟?|分钟|分|小时|钟头)';
+  const verb = '(?:提醒我|提醒一下我|叫我|喊我|提醒)';
+  let match = raw.match(new RegExp(`(${number})\\s*(${unit})\\s*(?:后|以后|之后)\\s*${verb}`));
+  if (!match) match = raw.match(new RegExp(`${verb}\\s*(?:在)?\\s*(${number})\\s*(${unit})\\s*(?:后|以后|之后)`));
+  if (!match) match = raw.match(new RegExp(`(${number})\\s*(${unit})\\s*(?:后|以后|之后)\\s*(?:提醒我|叫我|喊我)`));
+  if (!match) return null;
+  const amount = parseChineseNumber(match[1]);
+  if (!Number.isFinite(amount) || amount <= 0) return null;
+  const unitText = match[2];
+  const seconds = amount * (unitText.startsWith('秒') ? 1 : unitText.startsWith('分') ? 60 : 3600);
+  if (seconds < 5 || seconds > 7 * 24 * 3600) return null;
+  const rest = raw
+    .replace(match[0], '')
+    .replace(/^[，,。.!！?？\s]+|[，,。.!！?？\s]+$/g, '')
+    .replace(/^(?:一下|一声)\s*/, '')
+    .trim();
+  return {
+    dueAt: Date.now() + seconds * 1000,
+    text: rest || '时间到了。',
+    label: `${match[1]}${unitText}后`
+  };
+}
+
+async function handleReminderCommand(text) {
+  const reminder = parseReminder(text);
+  if (!reminder) return '';
+  const result = await window.pet.addReminder({ dueAt: reminder.dueAt, text: reminder.text });
+  if (!result.ok) return result.error || '设提醒失败。';
+  const time = new Date(reminder.dueAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+  const suffix = reminder.text === '时间到了。' ? '' : `，提醒你：${reminder.text}`;
+  return `好，${reminder.label}（${time}）叫你${suffix}。`;
+}
+
+async function handleCancelReminderCommand(text) {
+  if (!/(?:取消|不用|关掉|删除).{0,5}(?:提醒|叫|闹钟)|不用叫了|别叫了/.test(String(text || ''))) return '';
+  const reminders = await window.pet.listReminders();
+  for (const reminder of reminders) {
+    await window.pet.cancelReminder(reminder.id);
+  }
+  return reminders.length ? `取消了 ${reminders.length} 个提醒。` : '现在没有待提醒的事。';
+}
+
+function playReminderChime() {
+  try {
+    const ctx = new AudioContext();
+    const now = ctx.currentTime;
+    [880, 1174].forEach((frequency, index) => {
+      const oscillator = ctx.createOscillator();
+      const gain = ctx.createGain();
+      oscillator.frequency.value = frequency;
+      gain.gain.setValueAtTime(0.0001, now + index * 0.18);
+      gain.gain.exponentialRampToValueAtTime(0.15, now + index * 0.18 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + index * 0.18 + 0.36);
+      oscillator.connect(gain);
+      gain.connect(ctx.destination);
+      oscillator.start(now + index * 0.18);
+      oscillator.stop(now + index * 0.18 + 0.4);
+    });
+    setTimeout(() => ctx.close().catch(() => {}), 1200);
+  } catch {
+    // Audio is optional
+  }
+}
+
+function updateForegroundUI() {
+  if (!elements.currentAppStatus) return;
+  const foreground = appState.foreground || {};
+  if (!foreground.app) {
+    elements.currentAppStatus.textContent = '当前应用：—';
+    return;
+  }
+  const title = foreground.title ? ` · ${foreground.title}` : '';
+  elements.currentAppStatus.textContent = `当前应用：${foreground.app}${title}`;
+}
+
+function noteForeground(foreground) {
+  const next = foreground || { app: '', title: '' };
+  if (next.app !== lastForegroundApp) {
+    lastForegroundApp = next.app;
+    foregroundStartedAt = next.app ? Date.now() : 0;
+  }
+  appState.foreground = next;
+  updateForegroundUI();
+}
+
+const PRODUCTIVE_APPS = new Set([
+  'Code', 'Visual Studio Code', 'WINWORD', 'EXCEL', 'POWERPNT',
+  'ksolaunch', 'Obsidian', 'chrome', 'Google Chrome', 'msedge',
+  'Microsoft Edge', 'firefox', 'JianyingPro'
+]);
+
+function checkProactive() {
+  if (life.proactiveEnabled === false) return;
+  if (!lastForegroundApp || !foregroundStartedAt) return;
+  if (Date.now() - foregroundStartedAt < 50 * 60 * 1000) return;
+  if (Date.now() - lastProactiveAt < 90 * 60 * 1000) return;
+  if (sleeping || focusEndsAt || document.hidden || isPanelOpen()) return;
+  if (!PRODUCTIVE_APPS.has(lastForegroundApp)) return;
+  const hour = new Date().getHours();
+  if (hour >= 23 || hour < 7) return;
+  lastProactiveAt = Date.now();
+  const label = APP_LABELS[lastForegroundApp] || lastForegroundApp;
+  showEmote('~');
+  showSpeech(`你在 ${label} 里连续 50 分钟了，起来伸个懒腰吧。`, 7000);
+}
+
+const AGENT_LABELS = { thinking: '思考中', working: '干活中', attention: '待确认', error: '出错了' };
+
+const petState = {
+  agent: 'idle',
+  agentMessage: '',
+  transient: null
+};
+
+let workingAnimationActive = false;
+
+function setPetState(patch) {
+  const previous = { ...petState };
+  Object.assign(petState, patch);
+  applyPetState(previous);
+}
+
+function applyPetState(previous) {
+  const agent = petState.agent;
+  if (elements.agentBadge) {
+    elements.agentBadge.textContent = AGENT_LABELS[agent] || agent;
+    elements.agentBadge.classList.toggle('attention', agent === 'attention');
+    elements.agentBadge.classList.toggle('error', agent === 'error');
+    elements.agentBadge.classList.toggle('is-hidden', agent === 'idle');
+  }
+
+  if (previous.agent !== agent) {
+    if (agent === 'attention') {
+      showEmote('!');
+      showSpeech(`需要你确认：${petState.agentMessage || 'Agent 停下来等你了。'}`, 6500);
+    } else if (agent === 'error') {
+      shake();
+      showSpeech(`Agent 出错了：${petState.agentMessage || '看一眼吧。'}`, 6500);
+    } else if (agent === 'working') {
+      showEmote('♪');
+      showSpeech(petState.agentMessage || '我在干活，有进展告诉你。', 3200);
+    } else if (agent === 'thinking') {
+      showEmote('?');
+    }
+  }
+
+  if (agent === 'working') startWorkingAnimation();
+  else stopWorkingAnimation();
+
+  if (previous.transient !== petState.transient) {
+    if (petState.transient === 'done') playIdleMotion('hop', '♪');
+    else if (petState.transient === 'failed') shake();
+    if (petState.transient) {
+      const current = petState.transient;
+      setTimeout(() => {
+        if (petState.transient === current) setPetState({ transient: null });
+      }, 1600);
+    }
+  }
+}
+
+function canPlayWorkingAnimation() {
+  return petState.agent === 'working' && !sleeping && !dragging && !petting && !document.hidden;
+}
+
+function startWorkingAnimation() {
+  if (workingAnimationActive || !canPlayWorkingAnimation()) return;
+  workingAnimationActive = playPetAnimation('swim', { hold: true });
+}
+
+function stopWorkingAnimation() {
+  if (!workingAnimationActive) return;
+  workingAnimationActive = false;
+  stopPetAnimation();
+}
+
+function applyAgentStatus(state) {
+  if (!state || !state.status || state.status === 'idle') {
+    agentStatusState = null;
+    setPetState({ agent: 'idle', agentMessage: '' });
+    return;
+  }
+  agentStatusState = state;
+  setPetState({ agent: state.status, agentMessage: state.message || '' });
+}
+
+function updateState(nextState) {
+  appState = { ...appState, ...nextState };
+  elements.connectionStatus.replaceChildren();
+  const dot = document.createElement('i');
+  dot.className = `status-dot${appState.hasApiKey ? ' online' : ''}`;
+  const label = document.createTextNode(appState.hasApiKey ? 'DeepSeek 已连接' : '本地演示模式');
+  elements.connectionStatus.append(dot, label);
+  elements.toggleTop.classList.toggle('active', appState.alwaysOnTop);
+  elements.toggleTop.title = appState.alwaysOnTop ? '取消置顶' : '保持置顶';
+  elements.keyStatus.textContent = appState.hasApiKey
+    ? '已保存密钥。新密钥留空时不会改变现有密钥。'
+    : '密钥通过 Windows 系统加密后仅保存在本机。';
+  if (elements.voiceSelect && appState.voiceId) elements.voiceSelect.value = appState.voiceId;
+  elements.voiceEnabled.checked = speakReplies;
+  elements.toggleVoice.classList.toggle('active', speakReplies);
+  elements.contextEnabled.checked = appState.contextEnabled !== false;
+  updateForegroundUI();
+  populateVoiceOptions();
+  renderCustomApps();
+}
+
+function renderCustomApps() {
+  const apps = Array.isArray(appState.customApps) ? appState.customApps : [];
+  elements.customAppList.replaceChildren();
+  if (!apps.length) {
+    const empty = document.createElement('div');
+    empty.className = 'custom-app-empty';
+    empty.textContent = '还没有自定义应用。';
+    elements.customAppList.appendChild(empty);
+    return;
+  }
+  for (const item of apps) {
+    const row = document.createElement('div');
+    row.className = 'custom-app-item';
+    const meta = document.createElement('div');
+    meta.className = 'custom-app-meta';
+    const label = document.createElement('div');
+    label.className = 'custom-app-label';
+    label.textContent = item.label;
+    const appPath = document.createElement('div');
+    appPath.className = 'custom-app-path';
+    appPath.textContent = item.path;
+    meta.append(label, appPath);
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'custom-app-remove';
+    remove.textContent = '移除';
+    remove.addEventListener('click', async () => {
+      remove.disabled = true;
+      const result = await window.pet.removeCustomApp(item.id);
+      if (result.ok) {
+        appState.customApps = result.apps;
+        renderCustomApps();
+      } else {
+        remove.disabled = false;
+        elements.settingsMessage.textContent = result.error || '移除失败。';
+        elements.settingsMessage.classList.add('error');
+      }
+    });
+    row.append(meta, remove);
+    elements.customAppList.appendChild(row);
+  }
+}
+
+function syncVoiceRows() {
+  const engine = elements.voiceEngine.value || 'edge';
+  elements.edgeVoiceRow.classList.toggle('is-hidden', engine !== 'edge');
+  elements.deepseekVoiceRow.classList.toggle('is-hidden', engine !== 'deepseek');
+  elements.voiceStatus.classList.remove('error');
+  elements.voiceStatus.textContent = engine === 'edge'
+    ? 'Edge TTS 免费在线，需要联网；非官方接口。'
+    : '使用 DeepSeek TTS，需要 API Key；按字符计费。';
+}
+
+function populateVoiceOptions() {
+  const voices = Array.isArray(appState.edgeVoices) ? appState.edgeVoices : [];
+  elements.edgeVoice.replaceChildren();
+  for (const voice of voices) {
+    const option = document.createElement('option');
+    option.value = voice.id;
+    option.textContent = voice.label || voice.id;
+    elements.edgeVoice.appendChild(option);
+  }
+  if (appState.edgeVoice) elements.edgeVoice.value = appState.edgeVoice;
+  if (appState.voiceEngine) elements.voiceEngine.value = appState.voiceEngine;
+  if (appState.voiceId) elements.voiceSelect.value = appState.voiceId;
+  if (appState.voiceRate) elements.voiceRate.value = appState.voiceRate;
+  syncVoiceRows();
+}
+
+function populateModels() {
+  elements.modelSelect.replaceChildren();
+  const labels = {
+    'deepseek-flash': 'DeepSeek Flash · 快速日常聊天',
+    'deepseek-v4-pro': 'DeepSeek V4 Pro · 更强推理能力'
+  };
+  for (const model of appState.models) {
+    const option = document.createElement('option');
+    option.value = model;
+    option.textContent = labels[model] || model;
+    option.selected = model === appState.model;
+    elements.modelSelect.appendChild(option);
+  }
+}
+
+/* ---------------- 面板 ---------------- */
+
+function setIgnoreMouse(next) {
+  if (next === ignoreMouseState) return;
+  ignoreMouseState = next;
+  window.pet.setIgnoreMouse(next);
+}
+
+function showPetToolbar() {
+  clearTimeout(toolbarHideTimer);
+  toolbarHideTimer = null;
+  document.body.classList.add('pet-ui');
+  elements.petToolbar.classList.add('is-visible');
+}
+
+function hidePetToolbarSoon() {
+  if (!document.body.classList.contains('pet-ui') && !elements.petToolbar.classList.contains('is-visible')) return;
+  if (toolbarHideTimer) return;
+  toolbarHideTimer = setTimeout(() => {
+    toolbarHideTimer = null;
+    document.body.classList.remove('pet-ui');
+    elements.petToolbar.classList.remove('is-visible');
+  }, 900);
+}
+
+function hidePetToolbarNow() {
+  clearTimeout(toolbarHideTimer);
+  toolbarHideTimer = null;
+  document.body.classList.remove('pet-ui');
+  elements.petToolbar.classList.remove('is-visible');
+}
+
+async function showChat() {
+  clearTimeout(onboardTimer);
+  hidePetToolbarNow();
+  await ensureWindowExpanded();
+  if (sleeping) wakeUp(true);
+  closeQuickTalk({ sync: false });
+  elements.deskPanel.classList.add('is-hidden');
+  elements.settingsPanel.classList.add('is-hidden');
+  elements.chatPanel.classList.remove('is-hidden');
+  hideSpeechBubble();
+  setIgnoreMouse(false);
+  setTimeout(() => elements.chatInput.focus(), 120);
+  scrollToLatest();
+  syncWindowMode();
+}
+
+function toggleChat() {
+  if (elements.chatPanel.classList.contains('is-hidden')) showChat();
+  else {
+    elements.chatPanel.classList.add('is-hidden');
+    syncWindowMode();
+  }
+}
+
+async function showSettings(from = 'pet') {
+  clearTimeout(onboardTimer);
+  hidePetToolbarNow();
+  await ensureWindowExpanded();
+  if (sleeping) wakeUp(true);
+  closeQuickTalk({ sync: false });
+  settingsReturn = from;
+  elements.chatPanel.classList.add('is-hidden');
+  elements.deskPanel.classList.add('is-hidden');
+  elements.settingsPanel.classList.remove('is-hidden');
+  hideSpeechBubble();
+  elements.apiKeyInput.value = '';
+  elements.settingsMessage.textContent = '';
+  elements.settingsMessage.classList.remove('error');
+  elements.voiceEnabled.checked = speakReplies;
+  elements.voiceEngine.value = appState.voiceEngine || 'edge';
+  if (appState.edgeVoice) elements.edgeVoice.value = appState.edgeVoice;
+  if (appState.voiceId) elements.voiceSelect.value = appState.voiceId;
+  if (appState.voiceRate) elements.voiceRate.value = appState.voiceRate;
+  syncVoiceRows();
+  elements.hotwordEnabled.checked = hotwordActive;
+  elements.hotwordStatus.classList.remove('error');
+  elements.hotwordStatus.textContent = hotwordActive
+    ? (lastHotwordHeard ? `上次听到：${lastHotwordHeard}` : '待命中：喊“鲸小深”或“小深”就行。')
+    : '开启后麦克风常开，按 ASR 计费；隐藏到托盘会暂停。';
+  elements.micSensitivity.value = micSensitivity;
+  elements.notificationsEnabled.checked = life.notifications !== false;
+  elements.controlEnabled.checked = life.controlEnabled === true;
+  elements.autoStart.checked = life.autoStart !== false;
+  elements.contextEnabled.checked = appState.contextEnabled !== false;
+  elements.proactiveEnabled.checked = life.proactiveEnabled !== false;
+  elements.autoHideFullscreen.checked = appState.autoHideFullscreen !== false;
+  elements.localAgentEnabled.checked = appState.localAgentEnabled !== false;
+  updateForegroundUI();
+  renderCustomApps();
+  renderMemory();
+  if (elements.updateStatus) {
+    elements.updateStatus.textContent = `当前版本：${appState.version || '—'}`;
+    elements.applyUpdate.classList.add('is-hidden');
+  }
+  setIgnoreMouse(false);
+  syncWindowMode();
+}
+
+function closeSettings() {
+  elements.settingsPanel.classList.add('is-hidden');
+  if (settingsReturn === 'chat') showChat();
+  else syncWindowMode();
+}
+
+function updateDeskDate() {
+  const date = new Date();
+  const weekdays = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+  elements.deskDate.textContent = `${date.getMonth() + 1} 月 ${date.getDate()} 日 · ${weekdays[date.getDay()]}`;
+}
+
+async function showDesk(options = {}) {
+  clearTimeout(onboardTimer);
+  hidePetToolbarNow();
+  await ensureWindowExpanded();
+  if (sleeping) wakeUp(true);
+  closeQuickTalk({ sync: false });
+  const { focusInput = false } = options;
+  elements.chatPanel.classList.add('is-hidden');
+  elements.settingsPanel.classList.add('is-hidden');
+  elements.deskPanel.classList.remove('is-hidden');
+  hideSpeechBubble();
+  updateDeskDate();
+  renderTasks();
+  elements.deskStatus.textContent = '';
+  elements.deskStatus.classList.remove('show');
+  setIgnoreMouse(false);
+  lastInteraction = Date.now();
+  if (focusInput) setTimeout(() => elements.taskInput.focus(), 120);
+  syncWindowMode();
+}
+
+function closeDesk() {
+  elements.deskPanel.classList.add('is-hidden');
+  clearTimeout(showDeskStatus.timer);
+  elements.deskStatus.classList.remove('show');
+  syncWindowMode();
+}
+
+function showDeskStatus(text) {
+  elements.deskStatus.textContent = text;
+  elements.deskStatus.classList.add('show');
+  clearTimeout(showDeskStatus.timer);
+  showDeskStatus.timer = setTimeout(() => elements.deskStatus.classList.remove('show'), 2200);
+}
+
+function toggleDesk() {
+  if (elements.deskPanel.classList.contains('is-hidden')) showDesk({ focusInput: true });
+  else closeDesk();
+}
+
+function isPanelOpen() {
+  return !elements.chatPanel.classList.contains('is-hidden') ||
+    !elements.deskPanel.classList.contains('is-hidden') ||
+    !elements.settingsPanel.classList.contains('is-hidden') ||
+    !elements.quickTalk.classList.contains('is-hidden');
+}
+
+async function ensureWindowExpanded() {
+  if (windowExpanded) return;
+  windowExpanded = true;
+  document.body.classList.remove('compact');
+  try {
+    await window.pet.setExpanded(true);
+  } catch {
+    // 窗口展开失败时保持当前布局
+  }
+}
+
+function syncWindowMode() {
+  if (isPanelOpen()) {
+    if (!windowExpanded) ensureWindowExpanded();
+    return;
+  }
+  if (!windowExpanded) return;
+  windowExpanded = false;
+  document.body.classList.add('compact');
+  window.pet.setExpanded(false);
+}
+
+/* ---------------- 聊天 ---------------- */
+
+function buildChatContext() {
+  const pending = life.tasks
+    .filter((task) => !task.done)
+    .slice()
+    .sort((a, b) => (a.dueAt || Number.MAX_SAFE_INTEGER) - (b.dueAt || Number.MAX_SAFE_INTEGER));
+  const done = life.tasks.length - pending.length;
+  const focus = focusEndsAt
+    ? `用户正在专注，还剩 ${Math.max(1, Math.ceil((focusEndsAt - Date.now()) / 60000))} 分钟。`
+    : '';
+  return [
+    `用户今天记了 ${life.tasks.length} 件待办，完成 ${done} 件。`,
+    pending.length
+      ? `未完成：${pending.slice(0, 8).map((task) => taskDisplay(task)).join('；')}。`
+      : '',
+    focus,
+    `桌宠状态：${MODE_TEXT[mode] || mode}。`
+  ].filter(Boolean).join('\n');
+}
+
+function setBusy(value) {
+  busy = value;
+  elements.sendButton.disabled = value;
+  elements.chatForm.setAttribute('aria-busy', String(value));
+}
+
+function renderAgentTasks() {
+  if (!elements.agentTaskList) return;
+  elements.agentTaskList.replaceChildren();
+  if (!agentTasks.length) {
+    const empty = document.createElement('li');
+    empty.className = 'agent-task-help';
+    empty.textContent = '还没有后台任务。';
+    elements.agentTaskList.appendChild(empty);
+    return;
+  }
+  const labels = {
+    queued: '排队中',
+    running: '执行中',
+    done: '完成',
+    failed: '失败',
+    cancelled: '已取消',
+    interrupted: '已中断'
+  };
+  for (const task of agentTasks.slice().reverse()) {
+    const item = document.createElement('li');
+    item.className = `agent-task-item ${task.status || 'queued'}`;
+    const head = document.createElement('div');
+    head.className = 'agent-task-item-head';
+    const prompt = document.createElement('span');
+    prompt.className = 'agent-task-prompt';
+    prompt.textContent = task.prompt;
+    const status = document.createElement('span');
+    status.className = 'agent-task-status';
+    status.textContent = labels[task.status] || task.status;
+    head.append(prompt, status);
+    item.appendChild(head);
+    if (task.progress) {
+      const progress = document.createElement('div');
+      progress.className = 'agent-task-progress';
+      progress.textContent = task.progress;
+      item.appendChild(progress);
+    }
+    if (Array.isArray(task.steps) && task.steps.length) {
+      const steps = document.createElement('ul');
+      steps.className = 'agent-task-steps';
+      for (const step of task.steps) {
+        const line = document.createElement('li');
+        const mark = step.status === 'error' ? '×' : step.status === 'running' ? '…' : '✓';
+        line.className = step.status === 'error' ? 'error' : '';
+        line.textContent = `${mark} ${step.label || step.name}${step.summary ? ` · ${step.summary}` : ''}`;
+        steps.appendChild(line);
+      }
+      item.appendChild(steps);
+    }
+    if (task.status === 'done' && task.result) {
+      const result = document.createElement('div');
+      result.className = 'agent-task-result';
+      result.textContent = task.result;
+      item.appendChild(result);
+    }
+    if (task.status === 'failed' && task.error) {
+      const error = document.createElement('div');
+      error.className = 'agent-task-result';
+      error.textContent = task.error;
+      item.appendChild(error);
+    }
+    const actions = document.createElement('div');
+    actions.className = 'agent-task-actions';
+    if (task.status === 'running' || task.status === 'queued') {
+      const cancel = document.createElement('button');
+      cancel.type = 'button';
+      cancel.textContent = '停止';
+      cancel.addEventListener('click', async () => {
+        await window.pet.cancelAgentTask(task.id);
+      });
+      actions.appendChild(cancel);
+    } else {
+      const retry = document.createElement('button');
+      retry.type = 'button';
+      retry.textContent = '重试';
+      retry.addEventListener('click', async () => {
+        await window.pet.retryAgentTask(task.id);
+      });
+      actions.appendChild(retry);
+    }
+    item.appendChild(actions);
+    elements.agentTaskList.appendChild(item);
+  }
+}
+
+async function loadAgentTasks() {
+  try {
+    agentTasks = await window.pet.listAgentTasks();
+    renderAgentTasks();
+  } catch {
+    agentTasks = [];
+    renderAgentTasks();
+  }
+}
+
+async function submitAgentTask() {
+  const prompt = elements.agentTaskInput.value.trim();
+  if (!prompt) return;
+  elements.agentTaskInput.value = '';
+  const result = await window.pet.createAgentTask(prompt);
+  if (result.ok) {
+    elements.deskStatus.textContent = '已放到后台，进度会显示在这里。';
+    elements.deskStatus.classList.add('show');
+    setTimeout(() => elements.deskStatus.classList.remove('show'), 2600);
+  } else {
+    elements.deskStatus.textContent = result.error || '添加任务失败。';
+    elements.deskStatus.classList.add('show');
+  }
+}
+
+async function handleAgentTaskCommand(text) {
+  const match = String(text || '').match(/^(?:后台做|交给后台|后台任务)[：:\s]*(.+)$/);
+  if (!match) return '';
+  const prompt = match[1].trim();
+  if (!prompt) return '后台要做什么？说“后台做：查一下……”就行。';
+  const result = await window.pet.createAgentTask(prompt);
+  if (!result.ok) return result.error || '添加后台任务失败。';
+  return `好，已经放到后台：${prompt.slice(0, 60)}。进度可以在今日便签里看。`;
+}
+
+function formatTaskDue(dueAt) {
+  if (!dueAt) return '';
+  const date = new Date(dueAt);
+  const now = new Date();
+  const dayStart = (value) => new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime();
+  const dayDiff = Math.round((dayStart(date) - dayStart(now)) / 86400000);
+  const time = `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+  if (dayDiff === 0) return `今天 ${time}`;
+  if (dayDiff === 1) return `明天 ${time}`;
+  if (dayDiff === 2) return `后天 ${time}`;
+  if (dayDiff === -1) return `昨天 ${time}`;
+  return `${date.getMonth() + 1}/${date.getDate()} ${time}`;
+}
+
+function taskDisplay(task) {
+  const when = formatTaskDue(task.dueAt);
+  return when ? `${when} ${task.text}` : task.text;
+}
+
+function parseSchedule(text) {
+  const raw = String(text || '').trim();
+  if (!raw) return null;
+  const match = raw.match(/(今天|明天|后天|今晚)?\s*(上午|下午|中午|晚上|凌晨)?\s*(\d{1,2}|[零〇一二两三四五六七八九十]+)\s*(?:[:：点时])\s*(\d{1,2}|半|[零〇一二两三四五六七八九十]+)?\s*分?/);
+  if (!match) return null;
+  let hour = parseChineseNumber(match[3]);
+  if (!Number.isFinite(hour) || hour < 0 || hour > 23) return null;
+  const minuteRaw = match[4];
+  let minute = minuteRaw ? parseChineseNumber(minuteRaw) : 0;
+  if (minuteRaw === '半') minute = 30;
+  if (!Number.isFinite(minute) || minute < 0 || minute > 59) minute = 0;
+  if (['下午', '晚上'].includes(match[2]) || match[1] === '今晚') {
+    if (hour < 12) hour += 12;
+  } else if (match[2] === '中午' && hour < 11) {
+    hour += 12;
+  } else if (match[2] === '凌晨' && hour === 12) {
+    hour = 0;
+  }
+  let offset = 0;
+  let explicitDate = false;
+  if (match[1] === '今天' || match[1] === '今晚') {
+    explicitDate = true;
+  } else if (match[1] === '明天') {
+    offset = 1;
+    explicitDate = true;
+  } else if (match[1] === '后天') {
+    offset = 2;
+    explicitDate = true;
+  }
+  const now = new Date();
+  const date = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset, hour, minute, 0, 0);
+  if (!explicitDate && date.getTime() <= now.getTime()) date.setDate(date.getDate() + 1);
+  const clean = raw
+    .replace(match[0], '')
+    .replace(/^[，,。.!！?？\s]+|[，,。.!！?？\s]+$/g, '')
+    .trim() || '日程';
+  return { text: clean.slice(0, 120), dueAt: date.getTime(), label: formatTaskDue(date.getTime()) };
+}
+
+function findTaskByQuery(query) {
+  const value = String(query || '').trim();
+  if (!value) return null;
+  return life.tasks.find((task) => !task.done && (task.text.includes(value) || value.includes(task.text))) || null;
+}
+
+async function attachTaskReminder(task) {
+  if (!task?.dueAt || task.done || task.reminderId) return;
+  if (task.dueAt <= Date.now() + 3000) return;
+  try {
+    const result = await window.pet.addReminder({ dueAt: task.dueAt, text: `日程：${task.text}` });
+    if (result.ok && result.reminder) {
+      task.reminderId = result.reminder.id;
+      saveLife();
+    }
+  } catch {
+    // reminder is optional
+  }
+}
+
+async function clearTaskReminder(task) {
+  if (!task?.reminderId) return;
+  const id = task.reminderId;
+  task.reminderId = '';
+  saveLife();
+  try {
+    await window.pet.cancelReminder(id);
+  } catch {
+    // ignore
+  }
+}
+
+async function handleScheduleCommand(text) {
+  const raw = String(text || '').trim();
+  if (!raw) return '';
+
+  if (/^(?:今天|今日|现在)?\s*(?:有什么|还有(?:什么|哪些)?|我的)\s*(?:安排|日程|待办|计划)|^(?:看看|列出|列一下)\s*(?:今天|今日)?\s*(?:的)?\s*(?:安排|日程|待办)/.test(raw)) {
+    const external = await window.pet.getSchedule().catch(() => null);
+    if (external?.ok && external.tasks?.length) return external.summary;
+    const pending = life.tasks.filter((task) => !task.done);
+    if (!pending.length) return '今天还没有安排。要现在加一件吗？';
+    const shown = pending.slice(0, 8).map((task) => taskDisplay(task)).join('；');
+    return `今天有 ${pending.length} 件：${shown}。`;
+  }
+
+  const addMatch = raw.match(/^(?:把|将|帮我)?\s*(.+?)\s*(?:加到|加入|记到|安排到|放进)\s*(?:今天|明天|后天)?\s*(?:的)?\s*(?:日程|安排|待办|计划)(?:里|中)?\s*[。.!！?？]*$/);
+  if (addMatch) {
+    const external = await window.pet.getSchedule().catch(() => null);
+    const body = addMatch[1].trim();
+    const schedule = parseSchedule(body);
+    if (external?.ok) {
+      if (!schedule) return '我能写进每日时刻，但要带上时间，比如“把 15:00 交周报加到日程”。';
+      const result = await window.pet.addScheduleTask({
+        title: schedule.text,
+        dueAt: schedule.dueAt
+      });
+      if (!result.ok) return result.error || '写入每日时刻失败。';
+      return `好，已加进每日时刻：${formatTaskDue(schedule.dueAt)} ${schedule.text}。`;
+    }
+    const task = addTask(body);
+    if (!task) return '没看清要加什么。';
+    if (schedule) return `好，已加到日程：${formatTaskDue(task.dueAt)} ${task.text}。`;
+    return `好，已加到待办：${task.text}。没有识别到时间。`;
+  }
+
+  const completeMatch = raw.match(/^(?:完成|做完了|搞定|划掉|标记完成)\s*[：:]?\s*(.+)$/);
+  if (completeMatch) {
+    const external = await window.pet.getSchedule().catch(() => null);
+    if (external?.ok && external.tasks?.length) {
+      return '我能看到「每日时刻」的日程，但还不能替你打勾；先在日程表里点完成吧。';
+    }
+    const task = findTaskByQuery(completeMatch[1]);
+    if (!task) return `没找到未完成的“${completeMatch[1]}”。`;
+    task.done = true;
+    life.totalDone += 1;
+    await clearTaskReminder(task);
+    saveLife();
+    renderTasks();
+    return `好，完成了：${task.text}。`;
+  }
+
+  const rescheduleMatch = raw.match(/^(?:把)?\s*(.+?)\s*(?:改到|推迟到|挪到|延到)\s*(.+)$/);
+  if (rescheduleMatch) {
+    const external = await window.pet.getSchedule().catch(() => null);
+    if (external?.ok && external.tasks?.length) {
+      return '「每日时刻」的日程我现在只能读，不能改时间；先在日程表里调整吧。';
+    }
+    const task = findTaskByQuery(rescheduleMatch[1]);
+    if (!task) return `没找到“${rescheduleMatch[1]}”。`;
+    const schedule = parseSchedule(rescheduleMatch[2]);
+    if (!schedule) return '没听清要改到几点。';
+    await clearTaskReminder(task);
+    task.dueAt = schedule.dueAt;
+    saveLife();
+    await attachTaskReminder(task);
+    renderTasks();
+    return `好，改到 ${formatTaskDue(task.dueAt)}：${task.text}。`;
+  }
+
+  return '';
+}
+
+function localSecretaryReply(text) {
+  if (/待办|清单|安排|任务|今天.*(?:什么|事|做)/.test(text)) {
+    if (life.tasks.length === 0) return '今天还没有记待办。要现在记一件吗？';
+    const shown = life.tasks.slice(0, 6).map((task) => (task.done ? `${task.text}（已完成）` : taskDisplay(task)));
+    const more = life.tasks.length > shown.length ? `，另外还有 ${life.tasks.length - shown.length} 件` : '';
+    return `今天有 ${life.tasks.length} 件：${shown.join('；')}${more}。要现在挑一件吗？`;
+  }
+  if (/专注|番茄/.test(text)) {
+    return '要开始 45 分钟专注吗？点便签上的“专注 45 分钟”，我安静陪着你。';
+  }
+  return '';
+}
+
+const APP_LABELS = {
+  Code: 'VS Code',
+  'Visual Studio Code': 'VS Code',
+  'Code - Insiders': 'VS Code',
+  chrome: 'Chrome',
+  'Google Chrome': 'Chrome',
+  msedge: 'Edge',
+  'Microsoft Edge': 'Edge',
+  firefox: 'Firefox',
+  WeChat: '微信',
+  微信: '微信',
+  Weixin: '微信',
+  QQ: 'QQ',
+  WXWork: '企业微信',
+  WeMeetApp: '腾讯会议',
+  bilibili: '哔哩哔哩',
+  哔哩哔哩: '哔哩哔哩',
+  QQMusic: 'QQ音乐',
+  JianyingPro: '剪映',
+  QuarkCloudDrive: '夸克网盘',
+  BaiduNetdisk: '百度网盘',
+  blender: 'Blender',
+  'blender-launcher': 'Blender',
+  douyin: '抖音',
+  抖音: '抖音',
+  steam: 'Steam',
+  Steam: 'Steam',
+  Spotify: 'Spotify',
+  WINWORD: 'Word',
+  EXCEL: 'Excel',
+  POWERPNT: 'PowerPoint',
+  ksolaunch: 'WPS',
+  Obsidian: 'Obsidian',
+  explorer: '文件资源管理器',
+  notepad: '记事本',
+  WindowsTerminal: '终端',
+  'Windows PowerShell': 'PowerShell',
+  'Windows Terminal': '终端'
+};
+
+function localContextReply(text) {
+  if (!/(我在(做|用|干嘛)|当前(应用|窗口|在用什么)|你在看(我|什么)|看看我在干嘛|你知道我在干嘛)/.test(text)) {
+    return '';
+  }
+  const foreground = appState.foreground || {};
+  if (!foreground.app) return '我现在还看不到你在用什么，等我几秒再看看？';
+  const app = APP_LABELS[foreground.app] || foreground.app;
+  const title = foreground.title ? `，窗口标题是「${foreground.title}」` : '';
+  return `你现在在用 ${app}${title}。`;
+}
+
+function hideClipboardActions() {
+  if (elements.clipboardActions) elements.clipboardActions.classList.add('is-hidden');
+}
+
+async function showClipboardText(text) {
+  if (text && typeof text.then === 'function') text = await text;
+  const value = String(text || '').trim().slice(0, 2000);
+  await openQuickTalk();
+  if (!value) {
+    hideClipboardActions();
+    setQuickStatus('剪贴板没有文本。', 'error');
+    return;
+  }
+  clipboardDraft = value;
+  elements.clipboardActions.classList.remove('is-hidden');
+  elements.quickInput.value = clipboardDraft;
+  elements.quickInput.focus();
+  setQuickStatus('已读取剪贴板，选一个动作，或直接发送。');
+}
+
+function sendClipboardAction(action) {
+  const source = (elements.quickInput.value || clipboardDraft).trim();
+  if (!source) {
+    setQuickStatus('剪贴板没有文本。', 'error');
+    return;
+  }
+  const chinese = /[\u4e00-\u9fa5]/.test(source);
+  const prompts = {
+    summarize: '请用简洁中文总结下面这段内容，保留关键信息：\n\n',
+    translate: chinese
+      ? '请把下面这段内容翻译成英文：\n\n'
+      : '请把下面这段内容翻译成中文：\n\n',
+    explain: '请解释下面这段内容，必要时举例：\n\n',
+    rewrite: '请把下面这段内容改写得更通顺、简洁，保留原意：\n\n'
+  };
+  const prompt = prompts[action];
+  if (!prompt) return;
+  hideClipboardActions();
+  elements.quickInput.value = '';
+  askFromQuick(prompt + source);
+}
+
+async function readClipboardFromSettings() {
+  try {
+    const text = await window.pet.readClipboard();
+    showClipboardText(text);
+  } catch {
+    setQuickStatus('读取剪贴板失败。', 'error');
+  }
+}
+
+function parseCustomAppAction(text) {
+  const apps = Array.isArray(appState.customApps) ? appState.customApps : [];
+  if (!apps.length) return null;
+  let value = String(text || '').trim();
+  value = value.replace(/^(?:大肥鱼|大肥魚|鲸小深|小深)\s*[，,、]?\s*/, '');
+  value = value.replace(/^(?:请|麻烦|帮我|帮忙|给我)\s*/, '');
+  const patterns = [
+    /^(?:打开|启动|运行|开启|开)\s*(?:一下|下|个)?\s*(.+?)\s*(?:软件|应用|程序)?\s*[。.!！?？]*$/i,
+    /^(?:把|将|给我|帮我)?\s*(.+?)\s*(?:打开|启动|运行|开启|开)(?:一下|下)?\s*[。.!！?？]*$/i
+  ];
+  let name = '';
+  for (const pattern of patterns) {
+    const match = value.match(pattern);
+    if (match) {
+      name = match[1].trim();
+      break;
+    }
+  }
+  if (!name) return null;
+  const target = apps.find((item) => item.label.toLowerCase() === name.toLowerCase());
+  if (!target) return null;
+  return {
+    type: 'open_custom_app',
+    args: { id: target.id },
+    label: `打开 ${target.label}`,
+    confirm: false
+  };
+}
+
+function parseLocalAction(text) {
+  return parseCustomAppAction(text) || window.PetActionParser?.parseAction(text) || null;
+}
+
+async function sendCurrentMessage() {
+  const text = elements.chatInput.value.trim();
+  if (!text || busy) return;
+
+  elements.chatInput.value = '';
+  elements.chatInput.style.height = 'auto';
+  addMessage('user', text);
+  const action = parseLocalAction(text);
+  if (action) {
+    await handleActionCommand(action, 'chat');
+    return;
+  }
+  const memoryReply = await handleMemoryCommand(text);
+  if (memoryReply) {
+    addMessage('assistant', memoryReply);
+    if (speakReplies) speakReply(memoryReply);
+    return;
+  }
+  const reminderReply = await handleReminderCommand(text);
+  if (reminderReply) {
+    addMessage('assistant', reminderReply);
+    if (speakReplies) speakReply(reminderReply);
+    return;
+  }
+  const cancelReminderReply = await handleCancelReminderCommand(text);
+  if (cancelReminderReply) {
+    addMessage('assistant', cancelReminderReply);
+    if (speakReplies) speakReply(cancelReminderReply);
+    return;
+  }
+  const agentTaskReply = await handleAgentTaskCommand(text);
+  if (agentTaskReply) {
+    addMessage('assistant', agentTaskReply);
+    if (speakReplies) speakReply(agentTaskReply);
+    return;
+  }
+  const scheduleReply = await handleScheduleCommand(text);
+  if (scheduleReply) {
+    addMessage('assistant', scheduleReply);
+    if (speakReplies) speakReply(scheduleReply);
+    return;
+  }
+  const contextReply = localContextReply(text);
+  if (contextReply) {
+    addMessage('assistant', contextReply);
+    if (speakReplies) speakReply(contextReply);
+    return;
+  }
+  if (persona.isNicknameCall(text)) {
+    respondToNickname();
+    return;
+  }
+  setBusy(true);
+  showTyping();
+  lastInteraction = Date.now();
+
+  if (!appState.hasApiKey) {
+    await new Promise((resolve) => setTimeout(resolve, 450));
+    removeTyping();
+    const reply = localSecretaryReply(text) || window.pet.localReply(text);
+    addMessage('assistant', reply);
+    if (speakReplies) speakReply(reply);
+    showSpeech(reply.length > 26 ? '想认真聊天的话，先帮我连接 DeepSeek 吧。' : reply);
+    setBusy(false);
+    return;
+  }
+
+  try {
+    const result = await window.pet.sendChat({
+      messages: conversation.slice(-12),
+      context: buildChatContext()
+    });
+    removeTyping();
+    if (!result.ok) {
+      if (result.code === 'NO_KEY') updateState({ hasApiKey: false });
+      addMessage('assistant', `连接没成功：${result.error}`, { record: false });
+      showSpeech('连接遇到一点小状况，打开设置看看吧。');
+    } else {
+      addMessage('assistant', result.content);
+      if (speakReplies) speakReply(result.content);
+    }
+  } catch (error) {
+    removeTyping();
+    addMessage('assistant', `连接没成功：${error.message || '请检查网络后再试。'}`, { record: false });
+  } finally {
+    setBusy(false);
+    elements.chatInput.focus();
+  }
+}
+
+/* ---------------- 直接对话 ---------------- */
+
+function setQuickStatus(text, tone = '') {
+  elements.quickStatus.textContent = text || '';
+  elements.quickStatus.classList.toggle('error', tone === 'error');
+}
+
+function setQuickBusy(value) {
+  quickBusy = value;
+  elements.quickInput.disabled = value;
+  if (elements.quickSend) elements.quickSend.disabled = value;
+  elements.quickMic.disabled = value;
+  elements.quickTalk.classList.toggle('busy', value);
+}
+
+function stopAudio() {
+  if (audioPlayer) {
+    try { audioPlayer.pause(); } catch { /* ignore */ }
+    audioPlayer = null;
+  }
+  if (elements.petMotion) elements.petMotion.classList.remove('speaking');
+  if (hotwordActive) {
+    hotwordChunks = [];
+    hotwordSpeaking = false;
+  }
+}
+
+async function openQuickTalk() {
+  clearTimeout(onboardTimer);
+  hidePetToolbarNow();
+  await ensureWindowExpanded();
+  if (sleeping) wakeUp(true);
+  elements.chatPanel.classList.add('is-hidden');
+  elements.deskPanel.classList.add('is-hidden');
+  elements.settingsPanel.classList.add('is-hidden');
+  elements.quickTalk.classList.remove('is-hidden');
+  document.body.classList.add('quick-open');
+  hideClipboardActions();
+  hideSpeechBubble();
+  elements.quickSpeakToggle.classList.toggle('active', speakReplies);
+  setIgnoreMouse(false);
+  lastInteraction = Date.now();
+  if (!quickBusy) {
+    if (hotwordActive) {
+      setQuickStatus('待命中：喊“鲸小深”或“小深”，也可以按 Ctrl+Alt+V 直接说话。');
+    } else {
+      setQuickStatus(appState.hasApiKey
+        ? 'Ctrl+Alt+V 语音 · Enter 发送 · Esc 收起'
+        : '本地模式：文字也能聊；语音需先在设置里连接 DeepSeek。');
+    }
+  }
+  setTimeout(() => {
+    if (!elements.quickTalk.classList.contains('is-hidden')) elements.quickInput.focus();
+  }, 80);
+  syncWindowMode();
+}
+
+function closeQuickTalk(options = {}) {
+  const { discardVoice = true, keepAudio = false, sync = true } = options;
+  if (continuousVoiceActive) stopContinuousVoice('close');
+  if (discardVoice && isRecording) stopVoiceInput(true);
+  elements.quickTalk.classList.add('is-hidden');
+  elements.quickTalk.classList.remove('continuous');
+  document.body.classList.remove('quick-open');
+  elements.quickTalk.classList.remove('recording');
+  hideClipboardActions();
+  setQuickStatus('');
+  if (!keepAudio) stopAudio();
+  if (sync) syncWindowMode();
+}
+
+function expandQuickTalk() {
+  closeQuickTalk({ sync: false });
+  showChat();
+}
+
+function respondToNickname(options = {}) {
+  if (sleeping) wakeUp(true);
+  life.affinity = Math.min(100, life.affinity + 2);
+  saveLife();
+  const lines = persona.nicknameReplies || [];
+  let reply = pick(lines) || '……大肥鱼在。';
+  if (lines.length > 1) {
+    let guard = 0;
+    while (reply === lastNicknameReply && guard < 10) {
+      reply = pick(lines);
+      guard += 1;
+    }
+  }
+  lastNicknameReply = reply;
+  addMessage('assistant', reply);
+  showSpeech(reply, 3800);
+  shake();
+  setTimeout(() => bounce(), 420);
+  if (speakReplies || options.voice) speakReply(reply);
+  lastInteraction = Date.now();
+  return reply;
+}
+
+async function askFromQuick(text, options = {}) {
+  const value = String(text || '').trim();
+  if (!value || quickBusy || busy) return;
+  const earlyAction = parseLocalAction(value);
+  if (earlyAction) {
+    if (isRecording) stopVoiceInput(true);
+    elements.quickInput.value = '';
+    addMessage('user', value);
+    await handleActionCommand(earlyAction, 'quick');
+    if (!elements.quickTalk.classList.contains('is-hidden')) elements.quickInput.focus();
+    return;
+  }
+  const memoryReply = await handleMemoryCommand(value);
+  if (memoryReply) {
+    if (isRecording) stopVoiceInput(true);
+    elements.quickInput.value = '';
+    addMessage('user', value);
+    addMessage('assistant', memoryReply);
+    setQuickStatus(memoryReply);
+    if (speakReplies) speakReply(memoryReply);
+    return;
+  }
+  const reminderReply = await handleReminderCommand(value);
+  if (reminderReply) {
+    if (isRecording) stopVoiceInput(true);
+    elements.quickInput.value = '';
+    addMessage('user', value);
+    addMessage('assistant', reminderReply);
+    setQuickStatus(reminderReply);
+    if (speakReplies) speakReply(reminderReply);
+    return;
+  }
+  const cancelReminderReply = await handleCancelReminderCommand(value);
+  if (cancelReminderReply) {
+    if (isRecording) stopVoiceInput(true);
+    elements.quickInput.value = '';
+    addMessage('user', value);
+    addMessage('assistant', cancelReminderReply);
+    setQuickStatus(cancelReminderReply);
+    if (speakReplies) speakReply(cancelReminderReply);
+    return;
+  }
+  const agentTaskReply = await handleAgentTaskCommand(value);
+  if (agentTaskReply) {
+    if (isRecording) stopVoiceInput(true);
+    elements.quickInput.value = '';
+    addMessage('user', value);
+    addMessage('assistant', agentTaskReply);
+    setQuickStatus(agentTaskReply);
+    if (speakReplies) speakReply(agentTaskReply);
+    return;
+  }
+  const scheduleReply = await handleScheduleCommand(value);
+  if (scheduleReply) {
+    if (isRecording) stopVoiceInput(true);
+    elements.quickInput.value = '';
+    addMessage('user', value);
+    addMessage('assistant', scheduleReply);
+    setQuickStatus(scheduleReply);
+    if (speakReplies) speakReply(scheduleReply);
+    return;
+  }
+  const contextReply = localContextReply(value);
+  if (contextReply) {
+    if (isRecording) stopVoiceInput(true);
+    elements.quickInput.value = '';
+    addMessage('user', value);
+    addMessage('assistant', contextReply);
+    setQuickStatus(contextReply);
+    if (speakReplies) speakReply(contextReply);
+    return;
+  }
+  if (persona.isNicknameCall(value)) {
+    if (isRecording) stopVoiceInput(true);
+    elements.quickInput.value = '';
+    addMessage('user', value);
+    respondToNickname({ voice: Boolean(options.voice) });
+    setQuickStatus('');
+    if (!elements.quickTalk.classList.contains('is-hidden')) elements.quickInput.focus();
+    return;
+  }
+  if (isRecording) stopVoiceInput(true);
+  elements.quickInput.value = '';
+  addMessage('user', value);
+  const action = parseLocalAction(value);
+  if (action) {
+    await handleActionCommand(action, 'quick');
+    if (!elements.quickTalk.classList.contains('is-hidden')) elements.quickInput.focus();
+    return;
+  }
+
+  busy = true;
+  setBusy(true);
+  quickBusy = true;
+  setQuickBusy(true);
+  setQuickStatus('正在想…');
+  lastInteraction = Date.now();
+
+  try {
+    let reply = '';
+    if (!appState.hasApiKey) {
+      await new Promise((resolve) => setTimeout(resolve, 360));
+      reply = localSecretaryReply(value) || window.pet.localReply(value);
+    } else {
+      const result = await window.pet.sendChat({
+        messages: conversation.slice(-12),
+        context: buildChatContext()
+      });
+      if (!result.ok) {
+        if (result.code === 'NO_KEY') updateState({ hasApiKey: false });
+        addMessage('assistant', `连接没成功：${result.error}`, { record: false });
+        setQuickStatus(result.error || '连接没成功。', 'error');
+        showSpeech('连接遇到一点小状况，打开设置看看吧。', 3600);
+        return;
+      }
+      reply = result.content;
+    }
+
+    addMessage('assistant', reply);
+    showSpeech(reply, Math.min(12000, Math.max(3000, 700 + reply.length * 90)));
+    setQuickStatus('');
+    bounce();
+    if (speakReplies) speakReply(reply);
+  } catch (error) {
+    addMessage('assistant', `连接没成功：${error.message || '请检查网络。'}`, { record: false });
+    setQuickStatus('连接没成功，检查一下网络。', 'error');
+  } finally {
+    busy = false;
+    setBusy(false);
+    setQuickBusy(false);
+    if (!elements.quickTalk.classList.contains('is-hidden')) elements.quickInput.focus();
+  }
+}
+
+function mergeFloat32(chunks) {
+  let total = 0;
+  for (const chunk of chunks) total += chunk.length;
+  const merged = new Float32Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return merged;
+}
+
+function downsampleBuffer(buffer, inputRate, outputRate) {
+  if (inputRate === outputRate) return buffer;
+  const ratio = inputRate / outputRate;
+  const length = Math.round(buffer.length / ratio);
+  const result = new Float32Array(length);
+  let offset = 0;
+  for (let index = 0; index < length; index += 1) {
+    const next = Math.min(buffer.length, Math.round((index + 1) * ratio));
+    let sum = 0;
+    let count = 0;
+    for (let cursor = offset; cursor < next; cursor += 1) {
+      sum += buffer[cursor];
+      count += 1;
+    }
+    result[index] = count > 0 ? sum / count : 0;
+    offset = next;
+  }
+  return result;
+}
+
+function writeAscii(view, offset, text) {
+  for (let index = 0; index < text.length; index += 1) {
+    view.setUint8(offset + index, text.charCodeAt(index));
+  }
+}
+
+function encodeWav(samples, sampleRate) {
+  const buffer = new ArrayBuffer(44 + samples.length * 2);
+  const view = new DataView(buffer);
+  writeAscii(view, 0, 'RIFF');
+  view.setUint32(4, 36 + samples.length * 2, true);
+  writeAscii(view, 8, 'WAVE');
+  writeAscii(view, 12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeAscii(view, 36, 'data');
+  view.setUint32(40, samples.length * 2, true);
+  let offset = 44;
+  for (let index = 0; index < samples.length; index += 1) {
+    const sample = Math.max(-1, Math.min(1, samples[index]));
+    view.setInt16(offset, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true);
+    offset += 2;
+  }
+  return buffer;
+}
+
+function bufferToBase64(buffer) {
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(offset, offset + chunkSize));
+  }
+  return btoa(binary);
+}
+
+function cleanupAudio() {
+  clearTimeout(recordTimer);
+  recordTimer = null;
+  if (processor) {
+    processor.onaudioprocess = null;
+    try { processor.disconnect(); } catch { /* ignore */ }
+    processor = null;
+  }
+  if (sourceNode) {
+    try { sourceNode.disconnect(); } catch { /* ignore */ }
+    sourceNode = null;
+  }
+  if (gainNode) {
+    try { gainNode.disconnect(); } catch { /* ignore */ }
+    gainNode = null;
+  }
+  if (mediaStream) {
+    mediaStream.getTracks().forEach((track) => track.stop());
+    mediaStream = null;
+  }
+  if (audioCtx) {
+    audioCtx.close().catch(() => {});
+    audioCtx = null;
+  }
+}
+
+function isContinuousExit(text) {
+  const value = String(text || '').replace(/[\s，。！？!?、,.]/g, '');
+  return /^(结束|退出|关闭|停止)(一下)?(连续)?(对话|聊天)?$/.test(value)
+    || /^(先这样|不聊了|再见|拜拜|下次再聊|今天就到这)$/.test(value);
+}
+
+function setContinuousUi(active) {
+  elements.quickTalk.classList.toggle('continuous', active);
+  elements.quickMic.classList.toggle('continuous', active);
+  if (active) {
+    elements.quickMic.title = '结束持续对话';
+  } else {
+    elements.quickMic.title = '点击说话';
+  }
+}
+
+async function beginContinuousVoice() {
+  if (continuousVoiceActive) return;
+  if (!appState.hasApiKey) {
+    setQuickStatus('先在设置里连接 DeepSeek，才能持续对话。', 'error');
+    return;
+  }
+  if (!navigator.mediaDevices?.getUserMedia) {
+    setQuickStatus('这台机器没有可用的麦克风。', 'error');
+    return;
+  }
+  if (hotwordActive) stopHotword(true, false);
+  continuousVoiceActive = true;
+  setContinuousUi(true);
+  setQuickStatus('持续对话中：说完会自动接着听，再点麦克风结束。');
+  await startVoiceInput();
+}
+
+function stopContinuousVoice(reason = 'manual') {
+  if (!continuousVoiceActive) return;
+  continuousVoiceActive = false;
+  clearTimeout(continuousResumeTimer);
+  continuousResumeTimer = null;
+  if (isRecording) stopVoiceInput(true);
+  stopAudio();
+  setContinuousUi(false);
+  setQuickStatus('');
+  if (reason === 'manual' || reason === 'voice') {
+    showSpeech('好，先聊到这。', 2600);
+  }
+}
+
+function scheduleContinuousListening(delay = 300) {
+  if (!continuousVoiceActive) return;
+  clearTimeout(continuousResumeTimer);
+  continuousResumeTimer = setTimeout(() => {
+    if (!continuousVoiceActive) return;
+    if (!appState.hasApiKey) {
+      stopContinuousVoice('error');
+      setQuickStatus('连接 DeepSeek 后才能持续对话。', 'error');
+      return;
+    }
+    if (isRecording || quickBusy) {
+      scheduleContinuousListening(400);
+      return;
+    }
+    startVoiceInput();
+  }, delay);
+}
+
+function scheduleContinuousAfterReply(delay = 250) {
+  if (!continuousVoiceActive) return;
+  clearTimeout(continuousResumeTimer);
+  const startedAt = performance.now();
+  const wait = () => {
+    if (!continuousVoiceActive) return;
+    if ((speechPendingCount > 0 || audioPlayer) && performance.now() - startedAt < 45000) {
+      continuousResumeTimer = setTimeout(wait, 200);
+      return;
+    }
+    if (performance.now() - startedAt < 350) {
+      continuousResumeTimer = setTimeout(wait, 150);
+      return;
+    }
+    scheduleContinuousListening(250);
+  };
+  continuousResumeTimer = setTimeout(wait, delay);
+}
+
+async function startVoiceInput() {
+  if (quickBusy) return;
+  if (!appState.hasApiKey) {
+    setQuickStatus('先在设置里连接 DeepSeek，才能用语音。', 'error');
+    return;
+  }
+  if (!speakReplies) {
+    speakReplies = true;
+    elements.quickSpeakToggle.classList.add('active');
+  }
+  if (isRecording) {
+    if (!continuousVoiceActive) stopVoiceInput();
+    return;
+  }
+  if (!navigator.mediaDevices?.getUserMedia) {
+    setQuickStatus('这台机器没有可用的麦克风。', 'error');
+    return;
+  }
+  if (hotwordActive) hotwordBusy = true;
+
+  try {
+    mediaStream = await navigator.mediaDevices.getUserMedia({
+      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true }
+    });
+    stopAudio();
+    audioCtx = new AudioContext();
+    if (audioCtx.state === 'suspended') await audioCtx.resume();
+    sourceNode = audioCtx.createMediaStreamSource(mediaStream);
+    if (typeof audioCtx.createScriptProcessor !== 'function') {
+      throw new Error('ScriptProcessor unavailable');
+    }
+    processor = audioCtx.createScriptProcessor(4096, 1, 1);
+    gainNode = audioCtx.createGain();
+    gainNode.gain.value = 0;
+    recordChunks = [];
+    isRecording = true;
+    let heardSpeech = false;
+    let lastVoiceAt = performance.now();
+    const startedAt = performance.now();
+    processor.onaudioprocess = (event) => {
+      if (!isRecording) return;
+      const data = event.inputBuffer.getChannelData(0);
+      recordChunks.push(new Float32Array(data));
+      let sum = 0;
+      for (let index = 0; index < data.length; index += 4) sum += data[index] * data[index];
+      const rms = Math.sqrt(sum / Math.max(1, data.length / 4));
+      const now = performance.now();
+      if (rms > 0.012) {
+        heardSpeech = true;
+        lastVoiceAt = now;
+        return;
+      }
+      if (heardSpeech && now - lastVoiceAt > 1100) {
+        stopVoiceInput();
+        return;
+      }
+      if (!heardSpeech && now - startedAt > 12000) {
+        stopVoiceInput(true);
+        setQuickStatus('没有听到声音。', 'error');
+      }
+    };
+    sourceNode.connect(processor);
+    processor.connect(gainNode);
+    gainNode.connect(audioCtx.destination);
+
+    elements.quickTalk.classList.add('recording');
+    elements.quickMic.classList.add('recording');
+    elements.quickMic.title = continuousVoiceActive ? '结束持续对话' : '点击结束录音';
+    setQuickStatus(continuousVoiceActive
+      ? '持续对话中，正在听……说完停一下，我会自动接话。'
+      : '正在听……说完停一下，我会自动结束。');
+    recordTimer = setTimeout(() => {
+      if (isRecording) stopVoiceInput();
+    }, 60000);
+  } catch {
+    cleanupAudio();
+    isRecording = false;
+    if (hotwordActive) hotwordBusy = false;
+    elements.quickTalk.classList.remove('recording');
+    elements.quickMic.classList.remove('recording');
+    if (continuousVoiceActive) {
+      stopContinuousVoice('error');
+      setQuickStatus('打不开麦克风，检查一下系统权限。', 'error');
+      return;
+    }
+    elements.quickMic.title = '点击说话';
+    setQuickStatus('打不开麦克风，检查一下系统权限。', 'error');
+  }
+}
+
+function stopVoiceInput(discard = false) {
+  if (!isRecording) return;
+  isRecording = false;
+  if (hotwordActive) hotwordBusy = false;
+  clearTimeout(recordTimer);
+  recordTimer = null;
+  const chunks = recordChunks;
+  recordChunks = [];
+  const sampleRate = audioCtx ? audioCtx.sampleRate : 48000;
+  cleanupAudio();
+  elements.quickTalk.classList.remove('recording');
+  elements.quickMic.classList.remove('recording');
+  elements.quickMic.title = continuousVoiceActive ? '结束持续对话' : '点击说话';
+
+  if (discard) {
+    setQuickStatus('');
+    if (continuousVoiceActive) scheduleContinuousListening(700);
+    return;
+  }
+  if (chunks.length === 0) {
+    setQuickStatus('没有录到声音。', 'error');
+    if (continuousVoiceActive) scheduleContinuousListening(700);
+    return;
+  }
+  const merged = mergeFloat32(chunks);
+  if (merged.length < sampleRate * 0.3) {
+    setQuickStatus('说得太短了。', 'error');
+    if (continuousVoiceActive) scheduleContinuousListening(700);
+    return;
+  }
+  const downsampled = downsampleBuffer(merged, sampleRate, 16000);
+  const wav = encodeWav(downsampled, 16000);
+  transcribeAndAsk(bufferToBase64(wav));
+}
+
+async function transcribeAndAsk(audioBase64) {
+  quickBusy = true;
+  setQuickBusy(true);
+  setQuickStatus('识别中…');
+  try {
+    const result = await window.pet.transcribe(audioBase64);
+    if (!result.ok) {
+      setQuickStatus(result.error || '没听清，再说一次？', 'error');
+      return;
+    }
+    if (continuousVoiceActive && isContinuousExit(result.text)) {
+      stopContinuousVoice('voice');
+      return;
+    }
+    setQuickStatus(`听到：${result.text}`);
+    quickBusy = false;
+    setQuickBusy(false);
+    await askFromQuick(result.text, { voice: true });
+  } catch {
+    setQuickStatus('识别失败，再试一次？', 'error');
+  } finally {
+    quickBusy = false;
+    setQuickBusy(false);
+    if (continuousVoiceActive) scheduleContinuousAfterReply();
+  }
+}
+
+function playAudioResult(result) {
+  if (!result || !result.ok) return;
+  stopAudio();
+  clearIdleAction();
+  if (elements.petMotion) {
+    elements.petMotion.classList.remove('speaking');
+    void elements.petMotion.offsetWidth;
+    elements.petMotion.classList.add('speaking');
+  }
+  if (hotwordActive) {
+    hotwordChunks = [];
+    hotwordSpeaking = false;
+  }
+  const player = new Audio(`data:${result.mime || 'audio/wav'};base64,${result.audio}`);
+  audioPlayer = player;
+  player.onended = () => {
+    if (audioPlayer === player) audioPlayer = null;
+    if (elements.petMotion) elements.petMotion.classList.remove('speaking');
+    scheduleIdleAction(2600);
+    if (hotwordActive) {
+      hotwordChunks = [];
+      hotwordSpeaking = false;
+    }
+  };
+  player.play().catch(() => {
+    if (audioPlayer === player) audioPlayer = null;
+    if (elements.petMotion) elements.petMotion.classList.remove('speaking');
+    scheduleIdleAction(2600);
+  });
+  return player;
+}
+
+function setVoiceEnabled(value, options = {}) {
+  const { persist = true, announce = true } = options;
+  speakReplies = Boolean(value);
+  if (persist) {
+    life.speakReplies = speakReplies;
+    saveLife();
+  }
+  elements.toggleVoice.classList.toggle('active', speakReplies);
+  elements.quickSpeakToggle.classList.toggle('active', speakReplies);
+  elements.voiceEnabled.checked = speakReplies;
+  if (announce) {
+    if (speakReplies && appState.voiceEngine !== 'edge' && !appState.hasApiKey) {
+      showSpeech('先连接 DeepSeek，我才能真的出声。', 3600);
+    } else {
+      showSpeech(speakReplies ? '好，我会出声了。' : '好，我安静一点。', 2600);
+    }
+  }
+}
+
+async function speakReply(text) {
+  if (!text) return;
+  const engine = appState.voiceEngine || 'edge';
+  if (engine === 'deepseek' && !appState.hasApiKey) return;
+  speechPendingCount += 1;
+  try {
+    const result = await window.pet.speak({
+      text,
+      engine,
+      voiceId: appState.voiceId || elements.voiceSelect.value || 'stella',
+      edgeVoice: appState.edgeVoice || elements.edgeVoice.value || 'zh-CN-XiaoxiaoNeural',
+      rate: appState.voiceRate || elements.voiceRate.value || '1.0'
+    });
+    if (result.ok) playAudioResult(result);
+  } catch {
+    // 语音失败不阻塞文字回复
+  } finally {
+    speechPendingCount = Math.max(0, speechPendingCount - 1);
+  }
+}
+
+/* ---------------- 待命听“大肥鱼” ---------------- */
+
+let lastHotwordErrorAt = 0;
+
+function cleanupHotword() {
+  if (hotwordProcessor) {
+    hotwordProcessor.onaudioprocess = null;
+    try { hotwordProcessor.disconnect(); } catch { /* ignore */ }
+    hotwordProcessor = null;
+  }
+  if (hotwordSource) {
+    try { hotwordSource.disconnect(); } catch { /* ignore */ }
+    hotwordSource = null;
+  }
+  if (hotwordGain) {
+    try { hotwordGain.disconnect(); } catch { /* ignore */ }
+    hotwordGain = null;
+  }
+  if (hotwordStream) {
+    hotwordStream.getTracks().forEach((track) => track.stop());
+    hotwordStream = null;
+  }
+  if (hotwordCtx) {
+    hotwordCtx.close().catch(() => {});
+    hotwordCtx = null;
+  }
+  hotwordChunks = [];
+  hotwordSpeaking = false;
+}
+
+function updateHotwordSetting(text, isError = false) {
+  if (elements.hotwordStatus) {
+    elements.hotwordStatus.textContent = text;
+    elements.hotwordStatus.classList.toggle('error', isError);
+  }
+  if (elements.hotwordEnabled) elements.hotwordEnabled.checked = hotwordActive;
+}
+
+async function startHotword() {
+  if (hotwordActive || hotwordStarting) return;
+  if (!appState.hasApiKey) {
+    setQuickStatus('先在设置里连接 DeepSeek，才能待命。', 'error');
+    updateHotwordSetting('先保存 API Key，才能待命。', true);
+    showSpeech('先连接 DeepSeek，我才能一直听着。', 3800);
+    return;
+  }
+  if (!navigator.mediaDevices?.getUserMedia) {
+    updateHotwordSetting('这台机器没有可用的麦克风。', true);
+    showSpeech('这台机器没有可用的麦克风。', 3600);
+    return;
+  }
+  if (busy || quickBusy) {
+    updateHotwordSetting('等我这一句说完。', true);
+    showSpeech('等我这一句说完。', 2800);
+    return;
+  }
+  if (isRecording) stopVoiceInput(true);
+
+  hotwordStarting = true;
+  try {
+    hotwordStream = await navigator.mediaDevices.getUserMedia({
+      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true }
+    });
+    if (document.hidden) {
+      cleanupHotword();
+      return;
+    }
+    hotwordCtx = new AudioContext();
+    if (hotwordCtx.state === 'suspended') await hotwordCtx.resume();
+    hotwordSource = hotwordCtx.createMediaStreamSource(hotwordStream);
+    if (typeof hotwordCtx.createScriptProcessor !== 'function') {
+      throw new Error('ScriptProcessor unavailable');
+    }
+    hotwordProcessor = hotwordCtx.createScriptProcessor(4096, 1, 1);
+    hotwordGain = hotwordCtx.createGain();
+    hotwordGain.gain.value = 0;
+    hotwordChunks = [];
+    hotwordSpeaking = false;
+    hotwordBusy = false;
+    hotwordProcessor.onaudioprocess = onHotwordAudio;
+    hotwordSource.connect(hotwordProcessor);
+    hotwordProcessor.connect(hotwordGain);
+    hotwordGain.connect(hotwordCtx.destination);
+
+    hotwordActive = true;
+    life.hotword = true;
+    life.hotwordHinted = true;
+    life.wakeOnLaunch = true;
+    saveLife();
+    lastHotwordHeard = '';
+    hotwordNoiseFloor = 0.006;
+    hotwordThreshold = computeHotwordThreshold();
+    hotwordCalibratingUntil = performance.now() + 1100;
+    elements.hotwordBadge.textContent = '待命';
+    document.body.classList.add('pet-listening');
+    elements.toggleHotword.classList.add('listening');
+    elements.toggleHotword.title = '停止待命';
+    elements.hotwordBadge.classList.remove('is-hidden');
+    elements.quickMic.disabled = quickBusy;
+    if (!speakReplies) {
+      speakReplies = true;
+      elements.quickSpeakToggle.classList.add('active');
+    }
+    updateHotwordSetting('待命中：喊“鲸小深”或“小深”就行。');
+    showSpeech('待命中：喊我“鲸小深”或“小深”就行。', 4200);
+    if (!elements.quickTalk.classList.contains('is-hidden')) {
+      setQuickStatus('待命中：喊“鲸小深”或“小深”，也可以按 Ctrl+Alt+V 直接说话。');
+    }
+  } catch {
+    cleanupHotword();
+    hotwordActive = false;
+    life.hotword = false;
+    saveLife();
+    document.body.classList.remove('pet-listening');
+    elements.toggleHotword.classList.remove('listening');
+    elements.toggleHotword.title = '待命听“鲸小深”';
+    elements.hotwordBadge.classList.add('is-hidden');
+    elements.quickMic.disabled = quickBusy;
+    updateHotwordSetting('打不开麦克风，检查一下系统权限。', true);
+    setQuickStatus('打不开麦克风，检查一下系统权限。', 'error');
+    showSpeech('打不开麦克风，检查一下系统权限。', 3600);
+  } finally {
+    hotwordStarting = false;
+  }
+}
+
+function stopHotword(silent = false, remember = true) {
+  if (!hotwordActive && !hotwordStream) return;
+  hotwordActive = false;
+  hotwordBusy = false;
+  pendingWakeCommand = false;
+  clearTimeout(wakeCommandTimer);
+  if (remember) {
+    life.hotword = false;
+    life.wakeOnLaunch = false;
+    saveLife();
+  }
+  document.body.classList.remove('pet-listening');
+  cleanupHotword();
+  elements.toggleHotword.classList.remove('listening');
+  elements.toggleHotword.title = '待命听“鲸小深”';
+  elements.hotwordBadge.classList.add('is-hidden');
+  elements.quickMic.disabled = quickBusy;
+  updateHotwordSetting(remember ? '待命已关闭。' : '已暂停待命（隐藏到托盘）。');
+  if (!silent) showSpeech('好，不听了。', 2200);
+  if (!elements.quickTalk.classList.contains('is-hidden')) setQuickStatus('');
+}
+
+function onHotwordAudio(event) {
+  if (!hotwordActive || hotwordBusy || audioPlayer) return;
+  const data = event.inputBuffer.getChannelData(0);
+  let sum = 0;
+  for (let index = 0; index < data.length; index += 4) sum += data[index] * data[index];
+  const rms = Math.sqrt(sum / Math.max(1, data.length / 4));
+  const now = performance.now();
+
+  if (now < hotwordCalibratingUntil) {
+    hotwordNoiseFloor = hotwordNoiseFloor * 0.97 + Math.min(rms, 0.08) * 0.03;
+    hotwordThreshold = computeHotwordThreshold();
+    return;
+  }
+
+  if (!hotwordSpeaking) {
+    hotwordNoiseFloor = hotwordNoiseFloor * 0.985 + Math.min(rms, 0.08) * 0.015;
+    hotwordThreshold = computeHotwordThreshold();
+  }
+
+  if (rms > hotwordThreshold) {
+    if (!hotwordSpeaking) {
+      hotwordSpeaking = true;
+      hotwordStartedAt = now;
+      hotwordChunks = [];
+    }
+    hotwordLastVoiceAt = now;
+    hotwordChunks.push(new Float32Array(data));
+    if (now - hotwordStartedAt > 12000) finishHotwordSegment();
+    return;
+  }
+
+  if (!hotwordSpeaking) return;
+  hotwordChunks.push(new Float32Array(data));
+  if (now - hotwordLastVoiceAt > 800) finishHotwordSegment();
+}
+
+function finishHotwordSegment() {
+  if (!hotwordActive || !hotwordSpeaking) return;
+  hotwordSpeaking = false;
+  const chunks = hotwordChunks;
+  hotwordChunks = [];
+  if (!chunks.length || !hotwordCtx) return;
+  const sampleRate = hotwordCtx.sampleRate;
+  const merged = mergeFloat32(chunks);
+  if (merged.length < sampleRate * 0.5) return;
+  const downsampled = downsampleBuffer(merged, sampleRate, 16000);
+  const wav = encodeWav(downsampled, 16000);
+  processHotwordSegment(bufferToBase64(wav));
+}
+
+function handleHotwordText(text) {
+  const raw = String(text || '').trim();
+  if (!raw) return null;
+  const match = raw.match(/^(?:嘿|嗨|喂)?\s*(?:鲸小深|小深|大肥鱼|大肥魚|鲸小鲸)[\s，,。.!！?？]*/);
+  if (!match) return null;
+  const command = raw.slice(match[0].length).trim();
+  if (!command) {
+    pendingWakeCommand = true;
+    clearTimeout(wakeCommandTimer);
+    wakeCommandTimer = setTimeout(() => { pendingWakeCommand = false; }, 15000);
+    openQuickTalk();
+    setQuickStatus('我在，直接说下一句。');
+    updateHotwordSetting('已唤醒，等你说下一句。');
+    showSpeech('我在。', 1800);
+    return null;
+  }
+  pendingWakeCommand = false;
+  clearTimeout(wakeCommandTimer);
+  openQuickTalk();
+  return askFromQuick(command, { voice: true });
+}
+
+async function processHotwordSegment(audioBase64) {
+  if (!hotwordActive || hotwordBusy) return;
+  hotwordBusy = true;
+  if (elements.hotwordBadge) elements.hotwordBadge.textContent = '识别中';
+  try {
+    const result = await window.pet.transcribe(audioBase64);
+    if (!hotwordActive) return;
+    if (!result.ok) {
+      const failure = String(result.error || '');
+      if (failure.includes('没有听清') || failure.includes('录音太短')) {
+        updateHotwordSetting('听到了声音，但没听出名字。');
+        return;
+      }
+      updateHotwordSetting(`识别失败：${failure || '检查 Key 或网络。'}`, true);
+      if (Date.now() - lastHotwordErrorAt > 60000) {
+        lastHotwordErrorAt = Date.now();
+        showSpeech('待命有点听不清，检查一下 Key 或网络。', 3600);
+      }
+      return;
+    }
+    if (!result.text) {
+      updateHotwordSetting('听到了声音，但没识别出内容。', true);
+      return;
+    }
+    if (pendingWakeCommand) {
+      pendingWakeCommand = false;
+      clearTimeout(wakeCommandTimer);
+      const command = result.text.trim();
+      if (command) {
+        updateHotwordSetting(`上次听到：${command.slice(0, 60)}`);
+        lastHotwordHeard = command.slice(0, 60);
+        openQuickTalk();
+        await askFromQuick(command, { voice: true });
+      }
+      return;
+    }
+    updateHotwordSetting(`上次听到：${result.text.slice(0, 60)}`);
+    lastHotwordHeard = result.text.slice(0, 60);
+    const pending = handleHotwordText(result.text);
+    if (pending) await pending;
+  } catch {
+    // 识别失败时保持待命
+  } finally {
+    hotwordBusy = false;
+    if (hotwordActive && elements.hotwordBadge) elements.hotwordBadge.textContent = '待命';
+  }
+}
+
+async function toggleHotword() {
+  if (hotwordStarting) return;
+  if (hotwordActive) stopHotword();
+  else await startHotword();
+}
+
+/* ---------------- 今日便签 ---------------- */
+
+function renderTasks() {
+  elements.taskList.replaceChildren();
+  const ordered = [...life.tasks].sort((a, b) => {
+    if (a.done !== b.done) return a.done ? 1 : -1;
+    if (a.dueAt && b.dueAt) return a.dueAt - b.dueAt;
+    if (a.dueAt) return -1;
+    if (b.dueAt) return 1;
+    return 0;
+  });
+  for (const task of ordered) {
+    const item = document.createElement('li');
+    item.className = `task-item${task.done ? ' done' : ''}`;
+    item.dataset.id = task.id;
+
+    const check = document.createElement('button');
+    check.type = 'button';
+    check.className = 'task-check';
+    check.setAttribute('aria-label', task.done ? '标记为未完成' : '标记为完成');
+    check.addEventListener('click', (event) => {
+      event.stopPropagation();
+      toggleTask(task.id);
+    });
+
+    const text = document.createElement('span');
+    text.className = 'task-text';
+    text.textContent = task.text;
+
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'task-delete';
+    remove.textContent = '×';
+    remove.setAttribute('aria-label', '删除待办');
+    remove.addEventListener('click', (event) => {
+      event.stopPropagation();
+      deleteTask(task.id);
+    });
+
+    item.append(check, text, remove);
+    if (task.dueAt) {
+      const time = document.createElement('span');
+      time.className = 'task-time';
+      time.textContent = formatTaskDue(task.dueAt);
+      if (!task.done && task.dueAt < Date.now()) time.classList.add('overdue');
+      item.appendChild(time);
+    }
+    if (task.done) {
+      const stamp = document.createElement('span');
+      stamp.className = 'task-stamp';
+      stamp.textContent = '完成';
+      item.appendChild(stamp);
+    }
+    elements.taskList.appendChild(item);
+  }
+  elements.deskEmpty.classList.toggle('is-hidden', life.tasks.length > 0);
+}
+
+function addTask(text) {
+  const raw = String(text || '').trim().slice(0, 120);
+  if (!raw) return null;
+  const schedule = parseSchedule(raw);
+  const task = {
+    id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    text: schedule ? schedule.text : raw,
+    done: false,
+    createdAt: Date.now(),
+    dueAt: schedule ? schedule.dueAt : 0
+  };
+  life.tasks.push(task);
+  saveLife();
+  renderTasks();
+  lastInteraction = Date.now();
+  if (task.dueAt) attachTaskReminder(task);
+  return task;
+}
+
+function addTaskFromInput() {
+  const time = elements.taskTime.value;
+  const text = elements.taskInput.value.trim();
+  const task = addTask(time ? `${time} ${text}` : text);
+  if (task) {
+    elements.taskInput.value = '';
+    elements.taskTime.value = '';
+    elements.taskInput.focus();
+    showDeskStatus(task.dueAt ? `已加到 ${formatTaskDue(task.dueAt)}` : line('taskAdded'));
+  }
+}
+
+function toggleTask(id) {
+  const task = life.tasks.find((entry) => entry.id === id);
+  if (!task) return;
+  task.done = !task.done;
+  if (task.done) {
+    life.totalDone += 1;
+    clearTaskReminder(task);
+  } else if (task.dueAt) {
+    attachTaskReminder(task);
+  }
+  saveLife();
+  renderTasks();
+  lastInteraction = Date.now();
+  if (task.done) showDeskStatus(line('taskDone'));
+}
+
+function deleteTask(id) {
+  const task = life.tasks.find((entry) => entry.id === id);
+  if (task) clearTaskReminder(task);
+  life.tasks = life.tasks.filter((entry) => entry.id !== id);
+  saveLife();
+  renderTasks();
+  lastInteraction = Date.now();
+}
+
+function wrapUp() {
+  clearTimeout(onboardTimer);
+  const total = life.tasks.length;
+  const done = life.tasks.filter((task) => task.done).length;
+  const left = total - done;
+  life.lastWrap = todayKey();
+  saveLife(true);
+  closeDesk();
+  setMode('rest');
+  const text = left > 0
+    ? `今天完成 ${done} 件，还剩 ${left} 件。剩下的明天再说？`
+    : (total > 0 ? `今天 ${done} 件都做完了，收工吧。` : line('wrap'));
+  showSpeech(text, 6200);
+  lastInteraction = Date.now();
+}
+
+/* ---------------- 专注 ---------------- */
+
+function formatFocus(seconds) {
+  const safe = Math.max(0, seconds);
+  return `${Math.floor(safe / 60)}:${String(safe % 60).padStart(2, '0')}`;
+}
+
+function tickFocus() {
+  if (!focusEndsAt) return;
+  const remaining = Math.ceil((focusEndsAt - Date.now()) / 1000);
+  elements.focusTime.textContent = formatFocus(remaining);
+  if (remaining <= 0) endFocus(false);
+}
+
+function startFocus(minutes = 45) {
+  clearTimeout(onboardTimer);
+  if (focusEndsAt) return;
+  focusEndsAt = Date.now() + minutes * 60 * 1000;
+  breakUntil = 0;
+  elements.focusChip.classList.remove('is-hidden');
+  elements.startFocus.disabled = true;
+  elements.startFocus.textContent = '专注中…';
+  setMode('focus');
+  closeDesk();
+  showSpeech(line('focusStart'), 4200);
+  tickFocus();
+  clearInterval(focusTimer);
+  focusTimer = setInterval(tickFocus, 1000);
+  lastInteraction = Date.now();
+}
+
+function endFocus(stopped = true) {
+  if (!focusEndsAt) return;
+  clearInterval(focusTimer);
+  focusTimer = null;
+  focusEndsAt = 0;
+  breakUntil = Date.now() + 5 * 60 * 1000;
+  elements.focusChip.classList.add('is-hidden');
+  elements.startFocus.disabled = false;
+  elements.startFocus.textContent = '专注 45 分钟';
+  setMode('rest');
+  if (!stopped) notifyDesktop('专注结束', '起来活动一下，喝口水。');
+  showSpeech(stopped ? '好，先到这里。' : line('focusEnd'), 4800);
+  lastInteraction = Date.now();
+}
+
+/* ---------------- 状态 ---------------- */
+
+function computeMode() {
+  if (sleeping) return 'sleep';
+  if (focusEndsAt) return 'focus';
+  const now = new Date();
+  const hour = now.getHours();
+  if (hour >= 23 || hour < 6) return 'night';
+  if (life.lastWrap === todayKey(now) || breakUntil > Date.now()) return 'rest';
+  if (hour >= 9 && hour < 18) return 'work';
+  return 'rest';
+}
+
+function setMode(next) {
+  mode = next;
+  elements.petCharacter.classList.remove('mode-work', 'mode-rest', 'mode-night', 'mode-focus');
+  if (next !== 'sleep') elements.petCharacter.classList.add(`mode-${next}`);
+  elements.modeBadge.textContent = MODE_TEXT[next] || '工作中';
+}
+
+function refreshMode() {
+  if (focusEndsAt) {
+    if (mode !== 'focus') setMode('focus');
+    return;
+  }
+  if (sleeping) return;
+  const next = computeMode();
+  if (next !== mode) setMode(next);
+}
+
+function goToSleep(silent = false) {
+  if (sleeping || focusEndsAt) return;
+  if (continuousVoiceActive) stopContinuousVoice('sleep');
+  sleeping = true;
+  stopWorkingAnimation();
+  clearIdleAction();
+  elements.petMotion.classList.remove('speaking');
+  elements.petCharacter.classList.add('sleeping');
+  setMode('sleep');
+  resetGaze();
+  if (!silent) showSpeech(line('sleep'), 2800);
+}
+
+function wakeUp(silent = false) {
+  if (!sleeping) return;
+  sleeping = false;
+  elements.petCharacter.classList.remove('sleeping');
+  setMode(computeMode());
+  lastInteraction = Date.now();
+  scheduleIdleAction(2600);
+  startWorkingAnimation();
+  if (!silent) showSpeech(line('wake'), 3200);
+}
+
+/* ---------------- 视线 ---------------- */
+
+function resetGaze() {
+  elements.petLook.style.setProperty('--look-x', '0deg');
+  elements.petLook.style.setProperty('--look-y', '0deg');
+  elements.petLook.style.setProperty('--look-shift-x', '0px');
+  elements.petLook.style.setProperty('--look-shift-y', '0px');
+  elements.petCharacter.classList.remove('notice');
+}
+
+function updateGaze(point) {
+  lastCursor = point;
+  if (!point) {
+    resetGaze();
+    return;
+  }
+
+  const rect = elements.petCharacter.getBoundingClientRect();
+  const centerX = rect.left + rect.width * 0.5;
+  const centerY = rect.top + rect.height * 0.38;
+  const dx = point.x - centerX;
+  const dy = point.y - centerY;
+  const distance = Math.hypot(dx, dy);
+
+  if (sleeping) {
+    resetGaze();
+    if (distance < 130) wakeUp();
+    return;
+  }
+
+  if (dragging || petting) {
+    resetGaze();
+    return;
+  }
+
+  if (Date.now() < idleLookUntil) return;
+
+  if (distance > 360) {
+    resetGaze();
+    return;
+  }
+
+  const rotateX = clamp(dx / 55, -2.6, 2.6);
+  const rotateY = clamp(-dy / 75, -1.6, 1.6);
+  const shiftX = clamp(dx / 120, -2.4, 2.4);
+  const shiftY = clamp(dy / 160, -1.6, 1.6);
+  elements.petLook.style.setProperty('--look-x', `${rotateX.toFixed(2)}deg`);
+  elements.petLook.style.setProperty('--look-y', `${rotateY.toFixed(2)}deg`);
+  elements.petLook.style.setProperty('--look-shift-x', `${shiftX.toFixed(2)}px`);
+  elements.petLook.style.setProperty('--look-shift-y', `${shiftY.toFixed(2)}px`);
+  elements.petCharacter.classList.toggle('notice', distance < 170);
+}
+
+function lookAround() {
+  if (sleeping || dragging) return;
+  idleLookUntil = Date.now() + 1700;
+  elements.petLook.style.setProperty('--look-x', `${(Math.random() * 2 - 1) * 2.2}deg`);
+  elements.petLook.style.setProperty('--look-y', `${(Math.random() * 2 - 1) * 1.2}deg`);
+  setTimeout(() => {
+    if (Date.now() >= idleLookUntil) {
+      idleLookUntil = 0;
+      resetGaze();
+    }
+  }, 1800);
+}
+
+/* ---------------- 闲置与主动 ---------------- */
+
+function oneShotClass(name, duration) {
+  elements.petCharacter.classList.remove(name);
+  void elements.petCharacter.offsetWidth;
+  elements.petCharacter.classList.add(name);
+  setTimeout(() => elements.petCharacter.classList.remove(name), duration);
+}
+
+function canProactive() {
+  const today = todayKey();
+  if (life.proactiveDate !== today) {
+    life.proactiveDate = today;
+    life.proactiveCount = 0;
+  }
+  return life.proactiveCount < 6;
+}
+
+function noteProactive() {
+  canProactive();
+  life.proactiveCount += 1;
+  saveLife();
+}
+
+function idleAction() {
+  if (sleeping || dragging || petting || focusEndsAt || document.hidden || isPanelOpen()) return;
+  if (Date.now() - lastInteraction < 12000) return;
+
+  const roll = Math.random();
+  if (roll < 0.3) {
+    lookAround();
+  } else if (roll < 0.5) {
+    oneShotClass('grooming', 1150);
+  } else if (roll < 0.64) {
+    oneShotClass('grooming', 900);
+    showIdleSpeech('哈啊……', 2200);
+  } else if (roll < 0.78 && canProactive()) {
+    noteProactive();
+    showIdleSpeech(line('idle'), 3800);
+  }
+}
+
+function scheduleIdle() {
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => {
+    idleAction();
+    scheduleIdle();
+  }, 18000 + Math.random() * 22000);
+}
+
+function morningBrief() {
+  const pending = life.tasks.filter((task) => !task.done);
+  if (pending.length > 0) {
+    showDesk();
+    showDeskStatus(`早。今天 ${pending.length} 件，先做哪件？`);
+    return;
+  }
+  showIdleSpeech(line('emptyDay'), 6000);
+}
+
+function checkRituals() {
+  if (document.hidden || isPanelOpen()) return;
+  const now = new Date();
+  const today = todayKey(now);
+  const hour = now.getHours();
+
+  if (hour >= 6 && hour < 11 && life.lastBrief !== today) {
+    life.lastBrief = today;
+    saveLife();
+    morningBrief();
+  } else if (hour >= 18 && hour < 23 && life.lastWrap !== today) {
+    life.lastWrap = today;
+    saveLife();
+    if (!focusEndsAt) showIdleSpeech(line('evening'), 5200);
+  } else if ((hour >= 23 || hour < 5) && life.lastNight !== today) {
+    life.lastNight = today;
+    saveLife();
+    if (!focusEndsAt) showIdleSpeech(line('late'), 4200);
+  }
+}
+
+function checkTaskReminder() {
+  if (life.notifications === false) return;
+  const pending = life.tasks.filter((task) => !task.done);
+  if (!pending.length) return;
+  const now = new Date();
+  const hour = now.getHours();
+  if (hour !== 10 && hour !== 18) return;
+  const key = `${todayKey(now)}-${hour}`;
+  if (life.lastTaskReminder === key) return;
+  life.lastTaskReminder = key;
+  saveLife();
+  const preview = pending.slice(0, 3).map((task) => task.text).join('；');
+  const suffix = pending.length > 3 ? ' 等' : '';
+  notifyDesktop('待办提醒', `还有 ${pending.length} 件：${preview}${suffix}`);
+}
+
+function tickLife() {
+  if (document.hidden) return;
+  checkTaskReminder();
+  if (!sleeping && !focusEndsAt && !isPanelOpen()) {
+    const hour = new Date().getHours();
+    const limit = (hour >= 23 || hour < 6) ? 70000 : 180000;
+    if (Date.now() - lastInteraction > limit) goToSleep();
+  }
+  if (!sleeping) refreshMode();
+}
+
+function scheduleBlink() {
+  clearTimeout(blinkTimer);
+  blinkTimer = setTimeout(() => {
+    if (!sleeping && !document.hidden && !petting) {
+      blink();
+      if (Math.random() < 0.12) setTimeout(blink, 170);
+    }
+    scheduleBlink();
+  }, 2500 + Math.random() * 4200);
+}
+
+function blink() {
+  elements.petCharacter.classList.add('blinking');
+  setTimeout(() => elements.petCharacter.classList.remove('blinking'), 150);
+}
+
+/* ---------------- 活感：待机小动作 ---------------- */
+
+const IDLE_ACTIONS = [
+  { name: 'sway', duration: 2800, weight: 3 },
+  { name: 'tilt', duration: 2200, weight: 2, modes: ['work', 'rest', 'night', 'focus'] },
+  { name: 'peek', duration: 2000, weight: 2 },
+  { name: 'stretch', duration: 2400, weight: 2, modes: ['work', 'rest'] },
+  { name: 'hop', duration: 760, weight: 2, modes: ['rest'] },
+  { name: 'hum', duration: 2600, weight: 2, modes: ['work', 'rest'], emote: '♪' },
+  { name: 'think', duration: 2600, weight: 2, modes: ['work', 'focus'], emote: '?' },
+  { name: 'happy', duration: 1500, weight: 2, modes: ['rest'], emote: '♥' },
+  { name: 'dozey', duration: 3000, weight: 3, modes: ['night', 'rest'], emote: 'z' },
+  { name: 'bounce', duration: 1100, weight: 2, modes: ['rest', 'work'], emote: '♪' },
+  { name: 'spin', duration: 1200, weight: 1, modes: ['rest'], emote: '✦' },
+  { name: 'shake', duration: 900, weight: 1, modes: ['work', 'focus'], emote: '!' },
+  { name: 'lean', duration: 2000, weight: 2, modes: ['work', 'rest'], emote: '~' },
+  { name: 'nod', duration: 1100, weight: 1, modes: ['work', 'focus'], emote: '!' },
+  { name: 'wiggle', duration: 1600, weight: 1, modes: ['rest'], emote: '♪' }
+];
+
+const IDLE_CLASSES = IDLE_ACTIONS.map((action) => `alive-${action.name}`);
+const EMOTE_COLORS = { '♪': '#8fe7ff', '♥': '#ff9ac8', '?': '#ffd479', 'z': '#8fc7ff', '✦': '#ffe9a8', '!': '#ffd479', '~': '#8fe7ff' };
+
+function clearIdleAction() {
+  clearTimeout(actionTimer);
+  actionTimer = null;
+  if (elements.petMotion) elements.petMotion.classList.remove(...IDLE_CLASSES);
+}
+
+function showEmote(symbol) {
+  if (!symbol || !elements.petEmote) return;
+  clearTimeout(emoteTimer);
+  elements.petEmote.textContent = symbol;
+  elements.petEmote.style.color = EMOTE_COLORS[symbol] || '#9fe8ff';
+  elements.petEmote.classList.remove('show');
+  void elements.petEmote.offsetWidth;
+  elements.petEmote.classList.add('show');
+  emoteTimer = setTimeout(() => elements.petEmote.classList.remove('show'), 1750);
+}
+
+function playIdleMotion(name, emote) {
+  if (!elements.petMotion) return;
+  clearIdleAction();
+  elements.petMotion.classList.add(`alive-${name}`);
+  const action = IDLE_ACTIONS.find((entry) => entry.name === name);
+  actionTimer = setTimeout(() => {
+    elements.petMotion.classList.remove(`alive-${name}`);
+    actionTimer = null;
+  }, (action?.duration || 1600) + 120);
+  if (emote) showEmote(emote);
+  lastIdleAction = name;
+}
+
+const PET_ANIMATIONS = {
+  swim: { src: '../assets/anim-v0.1/swim.webm', loop: true, playMs: 2200 },
+  wave: { src: '../assets/anim-v0.1/wave.webm', loop: false, playMs: 1300 }
+};
+
+function playPetAnimation(name, options = {}) {
+  const animation = PET_ANIMATIONS[name];
+  if (!animation || !elements.petAnimation) return false;
+  const hold = Boolean(options.hold);
+  stopPetAnimation(false);
+  clearIdleAction();
+  clearTimeout(idleActionTimer);
+  elements.petMotion.classList.remove(...IDLE_CLASSES, 'speaking');
+
+  const video = elements.petAnimation;
+  video.loop = hold || Boolean(animation.loop);
+  video.muted = true;
+  video.src = animation.src;
+  video.currentTime = 0;
+  video.classList.add('is-visible');
+  elements.petImage.classList.add('is-hidden');
+  elements.petCharacter.classList.add('anim-preview');
+  previewAnimation = name;
+  rebuildHitMask();
+  video.play().catch(() => {
+    workingAnimationActive = false;
+    stopPetAnimation();
+  });
+  clearTimeout(previewTimer);
+  previewTimer = hold ? null : setTimeout(() => stopPetAnimation(), animation.playMs);
+  return true;
+}
+
+function stopPetAnimation(resume = true) {
+  clearTimeout(previewTimer);
+  previewTimer = null;
+  const video = elements.petAnimation;
+  if (video) {
+    video.pause();
+    video.classList.remove('is-visible');
+  }
+  elements.petImage.classList.remove('is-hidden');
+  elements.petCharacter.classList.remove('anim-preview');
+  previewAnimation = '';
+  rebuildHitMask();
+  if (resume) scheduleIdleAction(5000);
+}
+
+function canIdleAction() {
+  if (previewAnimation) return false;
+  if (document.hidden || sleeping || dragging || petting || audioPlayer) return false;
+  if (actionTimer) return false;
+  if (Date.now() - lastInteraction < 4500) return false;
+  if (elements.petCharacter.matches(':hover')) return false;
+  return !['sleeping', 'dragging', 'landing', 'annoyed', 'grooming', 'petting', 'excited']
+    .some((name) => elements.petCharacter.classList.contains(name));
+}
+
+function scheduleIdleAction(delay) {
+  clearTimeout(idleActionTimer);
+  idleActionTimer = setTimeout(() => {
+    if (!canIdleAction()) {
+      scheduleIdleAction(3200);
+      return;
+    }
+    playIdleAction();
+  }, delay ?? (6500 + Math.random() * 7500));
+}
+
+function playIdleAction(forcedName) {
+  const pool = IDLE_ACTIONS.filter((action) => !action.modes || action.modes.includes(mode));
+  if (!pool.length) {
+    scheduleIdleAction(6000);
+    return;
+  }
+  let action;
+  if (forcedName) {
+    action = IDLE_ACTIONS.find((entry) => entry.name === forcedName) || { name: forcedName, duration: 1600 };
+  } else {
+    const poolWithoutRepeat = pool.filter((entry) => entry.name !== lastIdleAction);
+    const candidates = poolWithoutRepeat.length ? poolWithoutRepeat : pool;
+    const total = candidates.reduce((sum, entry) => sum + entry.weight, 0);
+    let roll = Math.random() * total;
+    action = candidates[candidates.length - 1];
+    for (const entry of candidates) {
+      roll -= entry.weight;
+      if (roll <= 0) {
+        action = entry;
+        break;
+      }
+    }
+  }
+  playIdleMotion(action.name, action.emote);
+  scheduleIdleAction(7000 + Math.random() * 7000);
+}
+
+/* ---------------- 触摸 / 拖拽 ---------------- */
+
+function zoneAt(clientX, clientY) {
+  const rect = elements.petCharacter.getBoundingClientRect();
+  const nx = (clientX - rect.left) / rect.width;
+  const ny = (clientY - rect.top) / rect.height;
+  if (ny < 0.46 && nx > 0.16 && nx < 0.84) return 'head';
+  if (nx > 0.7 && ny > 0.42 && ny < 0.84) return 'tail';
+  if (ny > 0.82) return 'feet';
+  if (nx < 0.3 || nx > 0.7) return 'hand';
+  return 'body';
+}
+
+const ZONE_KEY = {
+  head: 'pat',
+  tail: 'tail',
+  hand: 'hand',
+  body: 'body',
+  feet: 'feet'
+};
+
+function bounce() {
+  elements.petCharacter.classList.remove('excited');
+  void elements.petCharacter.offsetWidth;
+  elements.petCharacter.classList.add('excited');
+  setTimeout(() => elements.petCharacter.classList.remove('excited'), 620);
+}
+
+function shake() {
+  elements.petCharacter.classList.remove('annoyed');
+  void elements.petCharacter.offsetWidth;
+  elements.petCharacter.classList.add('annoyed');
+  setTimeout(() => elements.petCharacter.classList.remove('annoyed'), 540);
+}
+
+function createClickParticles() {
+  for (let index = 0; index < 7; index += 1) {
+    const particle = document.createElement('span');
+    particle.className = 'click-particle';
+    particle.style.left = `${42 + Math.random() * 18}%`;
+    particle.style.top = `${38 + Math.random() * 30}%`;
+    particle.style.setProperty('--dx', `${Math.round((Math.random() - 0.5) * 150)}px`);
+    particle.style.setProperty('--dy', `${Math.round(-30 - Math.random() * 100)}px`);
+    elements.particleLayer.appendChild(particle);
+    setTimeout(() => particle.remove(), 950);
+  }
+}
+
+function interactWithPet(event) {
+  if (suppressClick || dragging || petting) return;
+  clearTimeout(onboardTimer);
+  if (!elements.deskPanel.classList.contains('is-hidden')) closeDesk();
+  lastInteraction = Date.now();
+  clearIdleAction();
+  if (sleeping) {
+    wakeUp();
+    return;
+  }
+
+  const now = Date.now();
+  rapidClicks = rapidClicks.filter((time) => now - time < 3000);
+  rapidClicks.push(now);
+  if (rapidClicks.length >= 5 && now - lastRapidAt > 4000) {
+    lastRapidAt = now;
+    showSpeech(line('rapid'), 3200);
+    shake();
+    return;
+  }
+
+  const zone = zoneAt(event.clientX, event.clientY);
+  if (zone === 'head') {
+    life.pats += 1;
+    life.affinity = Math.min(100, life.affinity + 1);
+  } else if (zone === 'tail') {
+    life.affinity = Math.max(0, life.affinity - 0.5);
+  } else {
+    life.affinity = Math.min(100, life.affinity + 0.5);
+  }
+  saveLife();
+
+  showSpeech(line(ZONE_KEY[zone] || 'body'), 3600);
+  if (zone === 'tail') shake();
+  else bounce();
+  createClickParticles();
+
+  if (zone === 'head' && life.pats > 0 && life.pats % 5 === 0) {
+    setTimeout(() => showSpeech(`今天已经摸我 ${life.pats} 次了。`, 3200), 900);
+  }
+}
+
+function schedulePetClick(event) {
+  if (suppressClick) return;
+  clearTimeout(clickTimer);
+  const point = { clientX: event.clientX, clientY: event.clientY };
+  clickTimer = setTimeout(() => interactWithPet(point), 190);
+}
+
+function beginLongPress() {
+  clearTimeout(longPressTimer);
+  longPressTimer = setTimeout(() => {
+    if (!pointerStart || dragMoved) return;
+    petting = true;
+    suppressClick = true;
+    stopWorkingAnimation();
+    clearIdleAction();
+    elements.petCharacter.classList.add('petting');
+    life.pats += 1;
+    life.affinity = Math.min(100, life.affinity + 1);
+    saveLife();
+    showSpeech(line('longPat'), 3400);
+  }, 650);
+}
+
+function clearLongPress() {
+  clearTimeout(longPressTimer);
+  longPressTimer = null;
+}
+
+function startDrag(event) {
+  if (event.button !== 0) return;
+  if (previewAnimation) {
+    if (workingAnimationActive) stopWorkingAnimation();
+    else stopPetAnimation();
+    suppressClick = true;
+    setTimeout(() => { suppressClick = false; }, 220);
+    return;
+  }
+  clearTimeout(onboardTimer);
+  clearIdleAction();
+  if (elements.petMotion) elements.petMotion.classList.remove('speaking');
+  pointerStart = {
+    x: event.screenX,
+    y: event.screenY,
+    id: event.pointerId,
+    time: performance.now()
+  };
+  dragMoved = false;
+  dragState = { x: event.screenX, y: event.screenY, time: performance.now(), velocity: 0 };
+  elements.petCharacter.setPointerCapture(event.pointerId);
+  beginLongPress();
+}
+
+function moveDrag(event) {
+  if (!pointerStart) return;
+  const distance = Math.hypot(event.screenX - pointerStart.x, event.screenY - pointerStart.y);
+  if (distance > 6) {
+    dragMoved = true;
+    clearLongPress();
+    if (petting) {
+      petting = false;
+      elements.petCharacter.classList.remove('petting');
+    }
+  }
+
+  const now = performance.now();
+  const elapsed = Math.max(1, now - dragState.time);
+  const velocity = ((event.screenX - dragState.x) / elapsed) * 1000;
+  dragState = { x: event.screenX, y: event.screenY, time: now, velocity };
+
+  if (dragMoved) {
+    if (!dragging) {
+      dragging = true;
+      stopWorkingAnimation();
+      window.pet.dragStart();
+    }
+    elements.petCharacter.classList.add('dragging');
+    const tilt = clamp(velocity / 90, -9, 9);
+    elements.petCharacter.style.setProperty('--drag-tilt', `${tilt.toFixed(1)}deg`);
+    elements.petCharacter.style.setProperty('--land-tilt', `${tilt.toFixed(1)}deg`);
+  }
+}
+
+function finishDrag(event) {
+  if (!pointerStart || event.pointerId !== pointerStart.id) return;
+  const wasPetting = petting;
+  clearLongPress();
+  pointerStart = null;
+  window.pet.dragEnd();
+
+  const velocity = dragState ? Math.abs(dragState.velocity) : 0;
+  dragState = null;
+  dragging = false;
+  petting = false;
+  elements.petCharacter.classList.remove('dragging', 'petting');
+  resetGaze();
+  startWorkingAnimation();
+
+  if (wasPetting) {
+    suppressClick = true;
+    setTimeout(() => { suppressClick = false; }, 320);
+    return;
+  }
+
+  if (dragMoved) {
+    elements.petCharacter.classList.add('landing');
+    clearTimeout(dragEndTimer);
+    dragEndTimer = setTimeout(() => elements.petCharacter.classList.remove('landing'), 620);
+    suppressClick = true;
+    setTimeout(() => { suppressClick = false; }, 320);
+    if (velocity > 1100) {
+      setTimeout(() => {
+        shake();
+        showSpeech('慢一点……有点晕。', 2800);
+      }, 120);
+    }
+  }
+}
+
+/* ---------------- 点击穿透 ---------------- */
+
+const HIT_MASK_SCALE = 0.5;
+const INTERACTIVE_PANEL_SELECTOR = [
+  '.glass-panel:not(.is-hidden)',
+  '.desk-panel:not(.is-hidden)',
+  '.pet-toolbar.is-visible',
+  '.focus-chip:not(.is-hidden)',
+  '.quick-talk:not(.is-hidden)',
+  '.speech-bubble:not(.hidden)',
+  '#controlConfirm:not(.is-hidden)'
+].join(', ');
+
+const hitMask = { width: 0, height: 0, alpha: null };
+let lastHitMaskBuild = 0;
+
+function dilateAlpha(alpha, width, height) {
+  const out = new Uint8Array(alpha);
+  for (let y = 1; y < height - 1; y += 1) {
+    const row = y * width;
+    for (let x = 1; x < width - 1; x += 1) {
+      let max = 0;
+      for (let dy = -1; dy <= 1; dy += 1) {
+        const base = (y + dy) * width + x;
+        for (let dx = -1; dx <= 1; dx += 1) {
+          const value = alpha[base + dx];
+          if (value > max) max = value;
+        }
+      }
+      out[row + x] = max;
+    }
+  }
+  return out;
+}
+
+function rebuildHitMask() {
+  const width = Math.max(1, Math.ceil(window.innerWidth * HIT_MASK_SCALE));
+  const height = Math.max(1, Math.ceil(window.innerHeight * HIT_MASK_SCALE));
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return;
+  ctx.scale(HIT_MASK_SCALE, HIT_MASK_SCALE);
+
+  const video = elements.petAnimation;
+  const source = video && video.classList.contains('is-visible') && video.readyState >= 2
+    ? video
+    : elements.petImage;
+  if (source) {
+    const rect = source.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      try {
+        ctx.drawImage(source, rect.left, rect.top, rect.width, rect.height);
+      } catch {
+        // 视频帧还没准备好时沿用静态图轮廓
+      }
+    }
+  }
+
+  const rgba = ctx.getImageData(0, 0, width, height).data;
+  const alpha = new Uint8Array(width * height);
+  for (let index = 0; index < alpha.length; index += 1) alpha[index] = rgba[index * 4 + 3];
+  hitMask.width = width;
+  hitMask.height = height;
+  hitMask.alpha = dilateAlpha(alpha, width, height);
+  lastHitMaskBuild = performance.now();
+}
+
+function isPetSilhouettePoint(x, y) {
+  if (!hitMask.alpha) {
+    const rect = elements.petImage.getBoundingClientRect();
+    return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+  }
+  const mx = Math.floor(x * HIT_MASK_SCALE);
+  const my = Math.floor(y * HIT_MASK_SCALE);
+  if (mx < 0 || my < 0 || mx >= hitMask.width || my >= hitMask.height) return false;
+  return hitMask.alpha[my * hitMask.width + mx] >= 16;
+}
+
+function isPanelPoint(x, y) {
+  const target = document.elementFromPoint(x, y);
+  if (!target) return false;
+  if (document.body.classList.contains('compact') && target.closest('.pet-nameplate')) return true;
+  return Boolean(target.closest(INTERACTIVE_PANEL_SELECTOR));
+}
+
+function updateMouseRegion(point) {
+  if (!point) {
+    setIgnoreMouse(true);
+    hidePetToolbarSoon();
+    return;
+  }
+  if (dragging || petting) return;
+  if (point.x < 0 || point.y < 0 || point.x > window.innerWidth || point.y > window.innerHeight) {
+    setIgnoreMouse(true);
+    hidePetToolbarSoon();
+    return;
+  }
+  const imageRect = elements.petImage.getBoundingClientRect();
+  const nearPet = point.x >= imageRect.left - 24 && point.x <= imageRect.right + 24 &&
+    point.y >= imageRect.top - 24 && point.y <= imageRect.bottom + 24;
+  if (nearPet && performance.now() - lastHitMaskBuild > 250) rebuildHitMask();
+
+  const overPet = isPetSilhouettePoint(point.x, point.y);
+  const target = document.elementFromPoint(point.x, point.y);
+  const overToolbar = Boolean(target && target.closest('.pet-toolbar'));
+  if (overPet || overToolbar) {
+    showPetToolbar();
+  } else {
+    hidePetToolbarSoon();
+  }
+  setIgnoreMouse(!(overPet || isPanelPoint(point.x, point.y)));
+}
+
+elements.petImage.addEventListener('load', rebuildHitMask);
+elements.petAnimation.addEventListener('loadeddata', rebuildHitMask);
+window.addEventListener('resize', rebuildHitMask);
+rebuildHitMask();
+
+/* ---------------- 事件绑定 ---------------- */
+
+byId('toggleChat').addEventListener('click', toggleChat);
+byId('closeChat').addEventListener('click', () => {
+  elements.chatPanel.classList.add('is-hidden');
+  syncWindowMode();
+});
+byId('openSettings').addEventListener('click', () => showSettings('pet'));
+byId('openSettingsFromChat').addEventListener('click', () => showSettings('chat'));
+byId('closeSettings').addEventListener('click', closeSettings);
+byId('toggleDesk').addEventListener('click', toggleDesk);
+byId('closeDesk').addEventListener('click', closeDesk);
+byId('openDeskFromChat').addEventListener('click', () => showDesk());
+byId('hidePet').addEventListener('click', () => window.pet.hideWindow());
+
+byId('toggleTop').addEventListener('click', async () => {
+  const value = await window.pet.setAlwaysOnTop(!appState.alwaysOnTop);
+  updateState({ alwaysOnTop: value });
+  showSpeech(value ? '我会乖乖待在最前面。' : '我先不挡住其他窗口啦。');
+});
+
+byId('getApiKey').addEventListener('click', () => {
+  window.pet.openExternal('https://platform.deepseek.com/api_keys');
+});
+
+byId('openApiDocs').addEventListener('click', () => {
+  window.pet.openExternal('https://api-docs.deepseek.com/');
+});
+
+byId('toggleKeyVisibility').addEventListener('click', () => {
+  elements.apiKeyInput.type = elements.apiKeyInput.type === 'password' ? 'text' : 'password';
+});
+
+elements.saveSettings.addEventListener('click', async () => {
+  elements.saveSettings.disabled = true;
+  elements.settingsMessage.classList.remove('error');
+  elements.settingsMessage.textContent = '正在保存…';
+  const result = await window.pet.saveSettings({
+    apiKey: elements.apiKeyInput.value,
+    model: elements.modelSelect.value,
+    voiceId: elements.voiceSelect.value,
+    voiceEngine: elements.voiceEngine.value,
+    edgeVoice: elements.edgeVoice.value,
+    voiceRate: elements.voiceRate.value,
+    contextEnabled: elements.contextEnabled.checked,
+    localAgentEnabled: elements.localAgentEnabled.checked,
+    autoHideFullscreen: elements.autoHideFullscreen.checked
+  });
+  elements.saveSettings.disabled = false;
+
+  if (!result.ok) {
+    elements.settingsMessage.textContent = result.error;
+    elements.settingsMessage.classList.add('error');
+    return;
+  }
+
+  updateState(result.state);
+  populateModels();
+  elements.apiKeyInput.value = '';
+  elements.settingsMessage.textContent = result.state.hasApiKey ? '保存成功，鲸小深已准备好聊天。' : '设置已保存，目前仍是本地演示模式。';
+});
+
+byId('clearApiKey').addEventListener('click', async () => {
+  const result = await window.pet.saveSettings({
+    clearKey: true,
+    model: elements.modelSelect.value,
+    voiceId: elements.voiceSelect.value,
+    voiceEngine: elements.voiceEngine.value,
+    edgeVoice: elements.edgeVoice.value,
+    voiceRate: elements.voiceRate.value
+  });
+  if (result.ok) {
+    updateState(result.state);
+    elements.apiKeyInput.value = '';
+    elements.settingsMessage.classList.remove('error');
+    elements.settingsMessage.textContent = '已清除本机保存的密钥。';
+  }
+});
+
+document.querySelectorAll('[data-schedule-action]').forEach((button) => {
+  button.addEventListener('click', async (event) => {
+    event.stopPropagation();
+    const reminder = activeScheduleReminder;
+    if (!reminder) return;
+    const action = button.dataset.scheduleAction;
+    hideScheduleActions();
+    hideSpeechBubble();
+    const result = await window.pet.scheduleReminderAction({
+      eventId: reminder.id,
+      taskId: reminder.taskId,
+      action
+    });
+    if (!result.ok) {
+      showSpeech(result.error || '操作失败。', 3600);
+      return;
+    }
+    showSpeech(action === 'done' ? '好，完成了。' : '好，5 分钟后再提醒你。', 3200);
+  });
+});
+
+elements.chatForm.addEventListener('submit', (event) => {
+  event.preventDefault();
+  sendCurrentMessage();
+});
+
+elements.chatInput.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    sendCurrentMessage();
+  }
+});
+
+elements.chatInput.addEventListener('input', () => {
+  elements.chatInput.style.height = 'auto';
+  elements.chatInput.style.height = `${Math.min(elements.chatInput.scrollHeight, 58)}px`;
+  lastInteraction = Date.now();
+});
+
+document.querySelectorAll('[data-question]').forEach((button) => {
+  button.addEventListener('click', () => {
+    if (busy) return;
+    elements.chatInput.value = button.dataset.question;
+    sendCurrentMessage();
+  });
+});
+
+elements.taskForm.addEventListener('submit', (event) => {
+  event.preventDefault();
+  addTaskFromInput();
+});
+
+elements.agentTaskForm.addEventListener('submit', (event) => {
+  event.preventDefault();
+  submitAgentTask();
+});
+
+elements.clearAgentTasks.addEventListener('click', async () => {
+  const result = await window.pet.clearAgentTasks();
+  if (result.ok) {
+    agentTasks = result.tasks || [];
+    renderAgentTasks();
+  }
+});
+
+elements.taskInput.addEventListener('input', () => { lastInteraction = Date.now(); });
+elements.startFocus.addEventListener('click', () => startFocus(45));
+elements.wrapUp.addEventListener('click', wrapUp);
+elements.stopFocus.addEventListener('click', () => endFocus(true));
+
+elements.petCharacter.addEventListener('pointerdown', startDrag);
+elements.petCharacter.addEventListener('pointermove', moveDrag);
+elements.petCharacter.addEventListener('pointerup', finishDrag);
+elements.petCharacter.addEventListener('pointercancel', finishDrag);
+elements.petCharacter.addEventListener('click', schedulePetClick);
+elements.petCharacter.addEventListener('dblclick', () => {
+  clearTimeout(clickTimer);
+  openQuickTalk();
+});
+
+elements.speechBubble.addEventListener('click', () => showChat());
+
+elements.quickForm.addEventListener('submit', (event) => {
+  event.preventDefault();
+  hideClipboardActions();
+  askFromQuick(elements.quickInput.value);
+});
+
+elements.quickMic.addEventListener('click', async () => {
+  if (continuousVoiceActive) {
+    stopContinuousVoice('manual');
+    return;
+  }
+  await beginContinuousVoice();
+});
+elements.toggleHotword.addEventListener('click', toggleHotword);
+elements.quickClose.addEventListener('click', () => closeQuickTalk());
+elements.quickExpand.addEventListener('click', expandQuickTalk);
+
+elements.quickSpeakToggle.addEventListener('click', () => {
+  setVoiceEnabled(!speakReplies, { announce: false });
+  setQuickStatus(speakReplies ? '语音回复已开。' : '语音回复已关。');
+});
+
+elements.toggleVoice.addEventListener('click', () => setVoiceEnabled(!speakReplies));
+
+elements.voiceEnabled.addEventListener('change', () => {
+  setVoiceEnabled(elements.voiceEnabled.checked, { announce: false });
+  elements.voiceStatus.classList.remove('error');
+  elements.voiceStatus.textContent = speakReplies ? '回复时会朗读。' : '回复时不朗读。';
+});
+
+elements.voiceSelect.addEventListener('change', async () => {
+  appState.voiceId = elements.voiceSelect.value;
+  const result = await window.pet.saveSettings({
+    model: appState.model,
+    voiceId: appState.voiceId,
+    voiceEngine: elements.voiceEngine.value,
+    edgeVoice: elements.edgeVoice.value
+  });
+  if (result.ok) {
+    updateState(result.state);
+    elements.voiceStatus.classList.remove('error');
+    elements.voiceStatus.textContent = '音色已切换。';
+  } else {
+    elements.voiceStatus.classList.add('error');
+    elements.voiceStatus.textContent = result.error;
+  }
+});
+
+elements.voiceEngine.addEventListener('change', async () => {
+  appState.voiceEngine = elements.voiceEngine.value;
+  syncVoiceRows();
+  const result = await window.pet.saveSettings({
+    model: appState.model,
+    voiceId: elements.voiceSelect.value,
+    voiceEngine: appState.voiceEngine,
+    edgeVoice: elements.edgeVoice.value,
+    voiceRate: elements.voiceRate.value
+  });
+  if (result.ok) {
+    updateState(result.state);
+    syncVoiceRows();
+  } else {
+    elements.voiceStatus.classList.add('error');
+    elements.voiceStatus.textContent = result.error;
+  }
+});
+
+elements.edgeVoice.addEventListener('change', async () => {
+  appState.edgeVoice = elements.edgeVoice.value;
+  const result = await window.pet.saveSettings({
+    model: appState.model,
+    voiceId: elements.voiceSelect.value,
+    voiceEngine: 'edge',
+    edgeVoice: appState.edgeVoice,
+    voiceRate: elements.voiceRate.value
+  });
+  if (result.ok) {
+    updateState(result.state);
+    elements.voiceStatus.classList.remove('error');
+    elements.voiceStatus.textContent = 'Edge 音色已切换。';
+  } else {
+    elements.voiceStatus.classList.add('error');
+    elements.voiceStatus.textContent = result.error;
+  }
+});
+
+elements.voiceRate.addEventListener('change', async () => {
+  appState.voiceRate = elements.voiceRate.value;
+  const result = await window.pet.saveSettings({
+    model: appState.model,
+    voiceId: elements.voiceSelect.value,
+    voiceEngine: elements.voiceEngine.value,
+    edgeVoice: elements.edgeVoice.value,
+    voiceRate: appState.voiceRate
+  });
+  if (result.ok) {
+    updateState(result.state);
+    elements.voiceStatus.classList.remove('error');
+    elements.voiceStatus.textContent = `语速已设为 ${appState.voiceRate}×。`;
+  } else {
+    elements.voiceStatus.classList.add('error');
+    elements.voiceStatus.textContent = result.error;
+  }
+});
+
+elements.testVoice.addEventListener('click', async () => {
+  const engine = elements.voiceEngine.value || 'edge';
+  if (engine === 'deepseek' && !appState.hasApiKey) {
+    elements.voiceStatus.classList.add('error');
+    elements.voiceStatus.textContent = 'DeepSeek 音色需要先保存 API Key。';
+    return;
+  }
+  elements.testVoice.disabled = true;
+  elements.voiceStatus.classList.remove('error');
+  elements.voiceStatus.textContent = '正在合成试听…';
+  const result = await window.pet.speak({
+    text: '你好，我是鲸小深，今天也一起。',
+    engine,
+    voiceId: elements.voiceSelect.value,
+    edgeVoice: elements.edgeVoice.value,
+    rate: elements.voiceRate.value
+  });
+  elements.testVoice.disabled = false;
+  if (!result.ok) {
+    elements.voiceStatus.classList.add('error');
+    elements.voiceStatus.textContent = result.error || '试听失败。';
+    return;
+  }
+  playAudioResult(result);
+  elements.voiceStatus.textContent = '正在播放试听。';
+});
+
+elements.hotwordEnabled.addEventListener('change', async () => {
+  if (elements.hotwordEnabled.checked) {
+    await startHotword();
+    if (!hotwordActive) elements.hotwordEnabled.checked = false;
+  } else {
+    stopHotword();
+  }
+});
+
+elements.micSensitivity.addEventListener('change', () => {
+  const value = ['high', 'normal', 'low'].includes(elements.micSensitivity.value)
+    ? elements.micSensitivity.value
+    : 'normal';
+  micSensitivity = value;
+  life.micSensitivity = value;
+  saveLife();
+  hotwordThreshold = computeHotwordThreshold();
+  updateHotwordSetting(hotwordActive ? '待命中：灵敏度已调整。' : '灵敏度已保存。');
+});
+
+elements.notificationsEnabled.addEventListener('change', () => {
+  life.notifications = elements.notificationsEnabled.checked;
+  saveLife();
+});
+
+elements.controlEnabled.addEventListener('change', () => {
+  setControlEnabled(elements.controlEnabled.checked, { announce: true });
+});
+
+elements.controlAllow.addEventListener('click', () => resolveControlConfirm(true));
+elements.controlCancel.addEventListener('click', () => resolveControlConfirm(false));
+
+elements.autoStart.addEventListener('change', () => applyAutoStart(elements.autoStart.checked));
+
+elements.contextEnabled.addEventListener('change', async () => {
+  appState.contextEnabled = elements.contextEnabled.checked;
+  const result = await window.pet.saveSettings({
+    model: appState.model,
+    voiceId: elements.voiceSelect.value,
+    voiceEngine: elements.voiceEngine.value,
+    edgeVoice: elements.edgeVoice.value,
+    voiceRate: elements.voiceRate.value,
+    contextEnabled: appState.contextEnabled
+  });
+  if (result.ok) {
+    updateState(result.state);
+    elements.settingsMessage.classList.remove('error');
+    elements.settingsMessage.textContent = appState.contextEnabled
+      ? '她可以知道当前应用名了。'
+      : '已关闭当前应用读取。';
+  } else {
+    elements.contextEnabled.checked = !appState.contextEnabled;
+    elements.settingsMessage.textContent = result.error;
+    elements.settingsMessage.classList.add('error');
+  }
+});
+
+elements.proactiveEnabled.addEventListener('change', () => {
+  life.proactiveEnabled = elements.proactiveEnabled.checked;
+  saveLife();
+  if (!life.proactiveEnabled) lastProactiveAt = 0;
+});
+
+elements.autoHideFullscreen.addEventListener('change', async () => {
+  appState.autoHideFullscreen = elements.autoHideFullscreen.checked;
+  const result = await window.pet.saveSettings({
+    model: appState.model,
+    voiceId: elements.voiceSelect.value,
+    voiceEngine: elements.voiceEngine.value,
+    edgeVoice: elements.edgeVoice.value,
+    voiceRate: elements.voiceRate.value,
+    contextEnabled: elements.contextEnabled.checked,
+    localAgentEnabled: elements.localAgentEnabled.checked,
+    autoHideFullscreen: appState.autoHideFullscreen
+  });
+  if (result.ok) {
+    updateState(result.state);
+  } else {
+    elements.autoHideFullscreen.checked = !appState.autoHideFullscreen;
+  }
+});
+
+elements.localAgentEnabled.addEventListener('change', async () => {
+  appState.localAgentEnabled = elements.localAgentEnabled.checked;
+  const result = await window.pet.saveSettings({
+    model: appState.model,
+    voiceId: elements.voiceSelect.value,
+    voiceEngine: elements.voiceEngine.value,
+    edgeVoice: elements.edgeVoice.value,
+    voiceRate: elements.voiceRate.value,
+    contextEnabled: elements.contextEnabled.checked,
+    localAgentEnabled: appState.localAgentEnabled
+  });
+  if (result.ok) {
+    updateState(result.state);
+  } else {
+    elements.localAgentEnabled.checked = !appState.localAgentEnabled;
+    elements.settingsMessage.textContent = result.error;
+    elements.settingsMessage.classList.add('error');
+  }
+});
+
+elements.addMemory.addEventListener('click', async () => {
+  const result = await addMemoryFact(elements.memoryInput.value);
+  if (result.ok) {
+    elements.memoryInput.value = '';
+    elements.settingsMessage.classList.remove('error');
+    elements.settingsMessage.textContent = '记住了。';
+  } else {
+    elements.settingsMessage.textContent = result.error || '记忆失败。';
+    elements.settingsMessage.classList.add('error');
+  }
+});
+
+elements.memoryInput.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' && !event.isComposing) {
+    event.preventDefault();
+    elements.addMemory.click();
+  }
+});
+
+elements.clearMemory.addEventListener('click', async () => {
+  const result = await window.pet.clearMemory();
+  if (result.ok) {
+    memoryFacts = [];
+    renderMemory();
+  }
+});
+
+elements.openLogs.addEventListener('click', () => {
+  window.pet.openLogs();
+});
+
+let availableUpdate = null;
+elements.checkUpdate.addEventListener('click', async () => {
+  elements.checkUpdate.disabled = true;
+  elements.updateStatus.classList.remove('error');
+  elements.updateStatus.textContent = '正在检查……';
+  try {
+    const result = await window.pet.checkUpdate();
+    availableUpdate = result.available ? result : null;
+    if (result.available) {
+      elements.applyUpdate.classList.remove('is-hidden');
+      elements.updateStatus.textContent = `发现 ${result.version}，当前 ${result.current}。`;
+    } else {
+      elements.applyUpdate.classList.add('is-hidden');
+      elements.updateStatus.textContent = `已是最新版本 ${result.current}。`;
+    }
+  } catch {
+    elements.updateStatus.textContent = '检查更新失败。';
+    elements.updateStatus.classList.add('error');
+  } finally {
+    elements.checkUpdate.disabled = false;
+  }
+});
+
+elements.applyUpdate.addEventListener('click', async () => {
+  if (!availableUpdate?.path) return;
+  elements.applyUpdate.disabled = true;
+  elements.updateStatus.textContent = '正在重启到新版本……';
+  await window.pet.applyUpdate(availableUpdate.path);
+});
+
+window.addEventListener('error', (event) => {
+  try {
+    window.pet?.logError('renderer-error', `${event.message} (${event.filename}:${event.lineno}:${event.colno})`);
+  } catch {
+    // ignore
+  }
+});
+
+window.addEventListener('unhandledrejection', (event) => {
+  try {
+    const reason = event.reason;
+    window.pet?.logError('renderer-rejection', reason?.stack || String(reason));
+  } catch {
+    // ignore
+  }
+});
+
+elements.addCustomApp.addEventListener('click', async () => {
+  elements.addCustomApp.disabled = true;
+  const result = await window.pet.addCustomApp(elements.customAppName.value.trim());
+  elements.addCustomApp.disabled = false;
+  if (result.canceled) return;
+  if (!result.ok) {
+    elements.settingsMessage.textContent = result.error || '添加失败。';
+    elements.settingsMessage.classList.add('error');
+    return;
+  }
+  appState.customApps = result.apps;
+  elements.customAppName.value = '';
+  renderCustomApps();
+  elements.settingsMessage.classList.remove('error');
+  elements.settingsMessage.textContent = '已加入白名单，可以直接说“打开别名”。';
+});
+
+elements.scanApps.addEventListener('click', async () => {
+  elements.scanApps.disabled = true;
+  elements.settingsMessage.classList.remove('error');
+  elements.settingsMessage.textContent = '正在扫描开始菜单、桌面和应用列表…';
+  try {
+    const result = await window.pet.scanApps();
+    if (!result.ok) {
+      elements.settingsMessage.classList.add('error');
+      elements.settingsMessage.textContent = result.error || '扫描失败。';
+      return;
+    }
+    appState.customApps = result.apps;
+    renderCustomApps();
+    elements.settingsMessage.textContent = result.added
+      ? `已加入 ${result.added} 个应用，可以直接说“打开应用名”。`
+      : '没有发现新的应用。';
+  } catch {
+    elements.settingsMessage.classList.add('error');
+    elements.settingsMessage.textContent = '扫描失败。';
+  } finally {
+    elements.scanApps.disabled = false;
+  }
+});
+
+elements.tryMotion.addEventListener('click', () => {
+  closeDesk();
+  playIdleAction();
+});
+
+
+document.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape') return;
+  if (!elements.controlConfirm.classList.contains('is-hidden')) {
+    resolveControlConfirm(false);
+    return;
+  }
+  if (!elements.quickTalk.classList.contains('is-hidden')) {
+    closeQuickTalk();
+    return;
+  }
+  if (!elements.chatPanel.classList.contains('is-hidden')) {
+    elements.chatPanel.classList.add('is-hidden');
+    syncWindowMode();
+    return;
+  }
+  if (!elements.settingsPanel.classList.contains('is-hidden')) {
+    closeSettings();
+    return;
+  }
+  if (!elements.deskPanel.classList.contains('is-hidden')) closeDesk();
+});
+
+elements.petImage.addEventListener('error', () => {
+  if (elements.petImage.dataset.fallback) return;
+  elements.petImage.dataset.fallback = 'true';
+  elements.petImage.src = '../assets/whale-girl.png';
+});
+
+elements.petCharacter.addEventListener('mouseenter', () => { lastInteraction = Date.now(); });
+elements.petCharacter.addEventListener('pointerdown', () => { lastInteraction = Date.now(); });
+
+elements.petStage.addEventListener('mouseenter', showPetToolbar);
+elements.petStage.addEventListener('mouseleave', hidePetToolbarSoon);
+elements.petToolbar.addEventListener('mouseenter', showPetToolbar);
+elements.petToolbar.addEventListener('mouseleave', hidePetToolbarSoon);
+elements.petToolbar.addEventListener('focusin', showPetToolbar);
+elements.petToolbar.addEventListener('focusout', hidePetToolbarSoon);
+
+document.addEventListener('mouseleave', () => {
+  if (!dragging) setIgnoreMouse(true);
+});
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    clearIdleAction();
+    clearTimeout(idleActionTimer);
+    idleActionTimer = null;
+    stopHotword(true, false);
+    if (isRecording) stopVoiceInput(true);
+    stopAudio();
+    saveLife(true);
+    return;
+  }
+  lastInteraction = Date.now();
+  wakeUp(true);
+  refreshMode();
+  scheduleIdleAction(2200);
+  if (life.wakeOnLaunch && appState.hasApiKey && !hotwordActive) {
+    setTimeout(() => {
+      if (!document.hidden && !hotwordActive) startHotword();
+    }, 600);
+  }
+});
+
+window.addEventListener('beforeunload', () => {
+  saveLife(true);
+  stopHotword(true, false);
+  stopAudio();
+  cleanupAudio();
+  window.pet.dragEnd();
+});
+
+/* ---------------- 启动 ---------------- */
+
+async function initialize() {
+  try {
+    appState = await window.pet.getState();
+  } catch {
+    // 使用默认状态
+  }
+
+  try {
+    const stored = await window.pet.getLifeFile();
+    if (stored && typeof stored === 'object') {
+      const localSeen = Number(life.lastSeen) || 0;
+      const remoteSeen = Number(stored.savedAt) || 0;
+      if (!localSeen || remoteSeen >= localSeen) {
+        life = { ...life, ...stored };
+      } else {
+        window.pet.saveLifeFile(life);
+      }
+    } else {
+      window.pet.saveLifeFile(life);
+    }
+  } catch {
+    // 固定文件不可用时继续用 localStorage
+  }
+
+  updateState(appState);
+  micSensitivity = ['high', 'normal', 'low'].includes(life.micSensitivity) ? life.micSensitivity : 'normal';
+  elements.micSensitivity.value = micSensitivity;
+  elements.notificationsEnabled.checked = life.notifications !== false;
+  elements.controlEnabled.checked = life.controlEnabled === true;
+  elements.autoStart.checked = life.autoStart !== false;
+  updateControlUI();
+  if (life.autoStart !== false) {
+    window.pet.setAutoStart(true).then((result) => {
+      if (result?.ok && result.supported) {
+        life.autoStart = Boolean(result.enabled);
+        saveLife();
+      }
+    }).catch(() => {});
+  }
+  populateModels();
+  renderTasks();
+  updateDeskDate();
+  setMode(computeMode());
+  loadMemory();
+  loadAgentTasks();
+
+  const previousSeen = Number(life.lastSeen) || 0;
+  const awayMs = previousSeen ? Date.now() - previousSeen : 0;
+  const pendingTasks = life.tasks.filter((task) => !task.done).length;
+  let greeting = greetingForNow();
+  if (previousSeen && awayMs > 30 * 60 * 1000) {
+    greeting = pendingTasks > 0
+      ? `你回来了。便签上还有 ${pendingTasks} 件，要接着做吗？`
+      : '你回来了。今天还顺利吗？';
+  }
+  addMessage('assistant', greeting);
+  showSpeech(greeting, 5200);
+  life.lastSeen = Date.now();
+  saveLife(true);
+
+  window.pet.onCursor((point) => {
+    updateMouseRegion(point);
+    updateGaze(point);
+  });
+  window.pet.onQuickTalk(openQuickTalk);
+  const applyWindowMode = (mode) => {
+    const compact = Boolean(mode.compact);
+    windowExpanded = !compact;
+    document.body.classList.toggle('compact', compact);
+    hidePetToolbarNow();
+    requestAnimationFrame(rebuildHitMask);
+  };
+  window.pet.onWindowMode(applyWindowMode);
+  // 渲染层重载时可能错过 window:mode 事件，主动查询一次主进程状态
+  window.pet.getWindowMode()
+    .then((mode) => { if (!isPanelOpen()) applyWindowMode(mode || {}); })
+    .catch(() => {});
+
+  window.pet.onToggleHotword(() => toggleHotword());
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && continuousVoiceActive) stopContinuousVoice('hidden');
+  });
+  window.pet.onStopControl(() => {
+    cancelControlConfirm();
+    setControlEnabled(false, { announce: true });
+  });
+  window.pet.onSystemPause(() => {
+    stopHotword(true, false);
+    if (continuousVoiceActive) stopContinuousVoice('hidden');
+    stopAudio();
+  });
+  window.pet.onSystemResume(() => {
+    refreshMode();
+    if (life.wakeOnLaunch && appState.hasApiKey && !hotwordActive) {
+      setTimeout(() => {
+        if (!document.hidden && !hotwordActive) startHotword();
+      }, 900);
+    }
+  });
+  setVoiceEnabled(speakReplies, { persist: false, announce: false });
+  window.pet.onTopChanged((value) => updateState({ alwaysOnTop: value }));
+  window.pet.onForeground((foreground) => noteForeground(foreground));
+  window.pet.getForeground().then((foreground) => noteForeground(foreground)).catch(() => {});
+  window.pet.onAgentStatus((status) => applyAgentStatus(status));
+  window.pet.onAppsUpdated((apps) => {
+    appState.customApps = Array.isArray(apps) ? apps : [];
+    renderCustomApps();
+  });
+  window.pet.getAgentStatus().then((status) => applyAgentStatus(status)).catch(() => {});
+  elements.readClipboard.addEventListener('click', readClipboardFromSettings);
+  document.querySelectorAll('[data-clipboard-action]').forEach((button) => {
+    button.addEventListener('click', () => sendClipboardAction(button.dataset.clipboardAction));
+  });
+  window.pet.onClipboard((text) => showClipboardText(text));
+  window.pet.onClipboardEmpty(() => showClipboardText(''));
+  window.pet.onVoice(() => {
+    if (quickBusy) return;
+    openQuickTalk().then(() => startVoiceInput()).catch(() => {});
+  });
+  window.pet.onQuickNote(() => {
+    showDesk({ focusInput: true });
+  });
+  window.pet.onReminder((reminder) => {
+    const text = reminder?.text && reminder.text !== '时间到了。' ? reminder.text : '时间到了。';
+    playReminderChime();
+    showEmote('⏰');
+    showSpeech(text, 8000);
+    elements.petCharacter.classList.add('excited');
+    setTimeout(() => elements.petCharacter.classList.remove('excited'), 700);
+    if (speakReplies) speakReply(text);
+  });
+  window.pet.onScheduleReminder((reminder) => {
+    const title = reminder?.title || '日程提醒';
+    const note = reminder?.note ? `，${reminder.note}` : '';
+    const text = `日程：${title}${note}，到点了。`;
+    playReminderChime();
+    showEmote('⏰');
+    showSpeech(text, 8000);
+    clearTimeout(speechTimer);
+    speechPersistent = true;
+    activeScheduleReminder = reminder;
+    elements.scheduleActions.classList.remove('is-hidden');
+    window.pet.ackScheduleReminder(reminder.id).catch(() => {});
+    elements.petCharacter.classList.add('excited');
+    setTimeout(() => elements.petCharacter.classList.remove('excited'), 700);
+    if (speakReplies) speakReply(text);
+  });
+  window.pet.onAgentTask((task) => {
+    const index = agentTasks.findIndex((item) => item.id === task.id);
+    if (index >= 0) agentTasks[index] = task;
+    else agentTasks.push(task);
+    renderAgentTasks();
+    if (task.status === 'done') {
+      setPetState({ transient: 'done' });
+      showSpeech(`后台任务完成：${String(task.prompt || '').slice(0, 30)}`, 4200);
+    } else if (task.status === 'failed' && task.error) {
+      setPetState({ transient: 'failed' });
+      showSpeech(`后台任务失败：${task.error.slice(0, 50)}`, 4200);
+    }
+  });
+
+  scheduleBlink();
+  scheduleIdle();
+  scheduleIdleAction(5200 + Math.random() * 2600);
+  setInterval(tickLife, 1000);
+  setInterval(checkRituals, 30000);
+  clearInterval(proactiveTimer);
+  proactiveTimer = setInterval(checkProactive, 60000);
+  setTimeout(checkRituals, 3200);
+
+  if (!life.onboarded) {
+    life.onboarded = true;
+    life.lastSeen = Date.now();
+    saveLife(true);
+    onboardTimer = setTimeout(() => {
+      if (!document.hidden) showDesk({ focusInput: false });
+    }, 2400);
+  }
+
+  if (life.wakeOnLaunch && appState.hasApiKey) {
+    setTimeout(() => {
+      if (!document.hidden && !hotwordActive) startHotword();
+    }, 1300);
+  }
+
+  lastInteraction = Date.now();
+}
+
+if (new URLSearchParams(window.location.search).has('dev')) {
+  window.__petDev = {
+      openDesk: () => showDesk({ focusInput: false }),
+    quick: () => openQuickTalk(),
+    hotword: () => toggleHotword(),
+    hotwordText: (text) => handleHotwordText(text),
+    ask: (text) => askFromQuick(text),
+    parse: (text) => parseLocalAction(text),
+    preview: (name) => playPetAnimation(name),
+    stopPreview: () => stopPetAnimation(),
+    clipboard: (text) => showClipboardText(text),
+    customApps: () => (appState.customApps || []).map((item) => ({ id: item.id, label: item.label })),
+    setCustomApps: (apps) => {
+      appState.customApps = (apps || []).map((item) => ({ id: String(item.id), label: String(item.label), path: '' }));
+      renderCustomApps();
+    },
+    action: (name) => playIdleAction(name),
+    setControl: (value) => setControlEnabled(value, { announce: false }),
+    control: (type, args = {}) => { handleActionCommand({ type, args, label: '测试动作', confirm: false }, 'chat'); },
+    controlConfirm: (type, args = {}) => { handleActionCommand({ type, args, label: '测试动作', confirm: true }, 'chat'); },
+  closeDesk,
+  sleep: () => goToSleep(false),
+  wake: () => wakeUp(false),
+  focus: () => startFocus(45),
+  stopFocus: () => endFocus(true),
+  addTask,
+  setTasks: (items) => {
+    life.tasks = (items || []).map((text, index) => ({
+      id: `dev-${index}`,
+      text: String(text).slice(0, 80),
+      done: false
+    }));
+    saveLife(true);
+    renderTasks();
+  },
+  pet: (zone = 'head') => {
+    const rect = elements.petCharacter.getBoundingClientRect();
+    const points = {
+      head: [rect.left + rect.width * 0.5, rect.top + rect.height * 0.34],
+      tail: [rect.left + rect.width * 0.8, rect.top + rect.height * 0.62],
+      body: [rect.left + rect.width * 0.5, rect.top + rect.height * 0.58],
+      hand: [rect.left + rect.width * 0.26, rect.top + rect.height * 0.58]
+    };
+    const [x, y] = points[zone] || points.body;
+    interactWithPet({ clientX: x, clientY: y });
+  },
+  gaze: (x, y) => updateGaze({ x, y }),
+    state: () => ({
+      mode,
+      sleeping,
+      focusEndsAt,
+      tasks: life.tasks,
+      affinity: life.affinity,
+      pats: life.pats,
+      ignoreMouse: ignoreMouseState
+    })
+  };
+}
+
+initialize().catch((error) => {
+  console.error('初始化失败', error);
+});
+

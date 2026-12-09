@@ -1,0 +1,61 @@
+{
+  "name": "whale-girl-desktop-pet",
+  "version": "1.4.29",
+  "description": "原创鲸鱼娘 DeepSeek Windows 桌面宠物",
+  "main": "src/main.js",
+  "author": "Whale Pet Studio",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "dev": "electron . --dev",
+    "check": "node --check src/main.js && node --check src/preload.js && node --check src/renderer.js && node --check src/deepseek.js && node --check src/persona.js",
+    "test": "node --test tests/*.test.js",
+    "test:ui": "node tests/electron-smoke.js",
+    "dist": "electron-builder --win portable --x64"
+  },
+  "build": {
+    "appId": "cn.whalepet.desktop",
+    "electronVersion": "45.6.0",
+    "productName": "鲸小深桌宠",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "src/**/*",
+      "assets/anim-v0.1/*.webm",
+      "assets/whale-girl-transparent.png",
+      "assets/whale-girl.png",
+      "package.json"
+    ],
+    "asarUnpack": [
+      "assets/anim-v0.1/**/*",
+      "node_modules/active-win/**/*",
+      "**/*.node"
+    ],
+    "npmRebuild": false,
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "WhaleGirl-Pet-${version}-Windows-x64.${ext}"
+    },
+    "portable": {
+      "requestExecutionLevel": "user"
+    }
+  },
+  "devDependencies": {
+    "electron": "^45.6.0",
+    "electron-builder": "^26.18.0",
+    "playwright-core": "^1.65.2"
+  },
+  "dependencies": {
+    "active-win": "^8.2.1",
+    "msedge-tts": "^2.1.1"
+  }
+}

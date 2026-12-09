@@ -1,0 +1,353 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'none'; media-src 'self' data: blob:; font-src 'self';">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>鲸小深桌宠</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body class="compact">
+  <main id="app">
+    <section id="chatPanel" class="glass-panel chat-panel is-hidden" aria-label="与鲸小深聊天">
+      <header class="panel-header">
+        <div class="mini-avatar" aria-hidden="true">
+          <svg viewBox="0 0 48 48"><path d="M8 27c0-9 7-16 17-16 8 0 14 4 16 11l5-4-1 9 1 8-6-3c-4 5-10 7-17 6C14 38 8 34 8 27Z" fill="currentColor"/><circle cx="22" cy="23" r="2" fill="white"/><path d="M13 12c-3-5 1-8 3-4 1-5 6-5 5 1" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg>
+        </div>
+        <div class="panel-title">
+          <strong>鲸小深</strong>
+          <span id="connectionStatus"><i class="status-dot"></i>本地演示模式</span>
+        </div>
+        <button id="openDeskFromChat" class="icon-button" type="button" title="今日便签" aria-label="打开今日便签">
+          <svg viewBox="0 0 24 24"><path d="M9 4h9a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h3Z"/><path d="M9 4v3h6V4M8 11h8M8 15h5"/></svg>
+        </button>
+        <button id="openSettingsFromChat" class="icon-button" type="button" title="设置" aria-label="打开设置">
+          <svg viewBox="0 0 24 24"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-2.83 2.83-.06-.06a1.7 1.7 0 0 0-1.88-.34 1.7 1.7 0 0 0-1.03 1.56V21h-4v-.08A1.7 1.7 0 0 0 9 19.37a1.7 1.7 0 0 0-1.88.34l-.06.06-2.83-2.83.06-.06A1.7 1.7 0 0 0 4.63 15a1.7 1.7 0 0 0-1.55-1.03H3v-4h.08A1.7 1.7 0 0 0 4.63 9a1.7 1.7 0 0 0-.34-1.88l-.06-.06 2.83-2.83.06.06A1.7 1.7 0 0 0 9 4.63a1.7 1.7 0 0 0 1-1.55V3h4v.08A1.7 1.7 0 0 0 15 4.63a1.7 1.7 0 0 0 1.88-.34l.06-.06 2.83 2.83-.06.06A1.7 1.7 0 0 0 19.37 9c.12.61.63 1.04 1.25 1.06H21v4h-.08A1.7 1.7 0 0 0 19.4 15Z"/></svg>
+        </button>
+        <button id="closeChat" class="icon-button" type="button" title="收起聊天" aria-label="收起聊天">
+          <svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg>
+        </button>
+      </header>
+
+      <div id="messages" class="messages" role="log" aria-live="polite"></div>
+
+      <div class="quick-actions" aria-label="快捷问题">
+        <button type="button" data-question="今天辛苦了，夸我一下吧">夸夸我</button>
+        <button type="button" data-question="给我讲一个关于鲸鱼的小知识">鲸鱼知识</button>
+        <button type="button" data-question="帮我把今天的待办整理成清晰清单">整理待办</button>
+      </div>
+
+      <form id="chatForm" class="chat-form">
+        <textarea id="chatInput" rows="1" maxlength="4000" placeholder="和鲸小深说点什么…" aria-label="聊天内容"></textarea>
+        <button id="sendButton" class="send-button" type="submit" title="发送" aria-label="发送消息">
+          <svg viewBox="0 0 24 24"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
+        </button>
+      </form>
+      <footer class="panel-footer"><span>Enter 发送 · Shift + Enter 换行</span><span>非官方原创桌宠</span></footer>
+    </section>
+
+    <section id="deskPanel" class="desk-panel is-hidden" aria-label="今日便签">
+      <span class="desk-tape" aria-hidden="true"></span>
+      <header class="desk-header">
+        <div class="desk-title">
+          <span class="desk-eyebrow">TODAY · 秘书便签</span>
+          <strong id="deskDate">12 月 3 日</strong>
+        </div>
+        <button id="closeDesk" class="desk-close" type="button" title="收起便签" aria-label="收起便签">
+          <svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg>
+        </button>
+      </header>
+      <p class="desk-section-label">今日日程</p>
+      <ul id="taskList" class="task-list"></ul>
+      <p id="deskEmpty" class="desk-empty">今天还没有安排。先记一件？</p>
+      <form id="taskForm" class="task-form">
+        <input id="taskTime" type="time" class="task-time-input" aria-label="时间（可选）">
+        <input id="taskInput" type="text" maxlength="120" placeholder="记一件事…" autocomplete="off" aria-label="日程内容">
+        <button type="submit" title="添加日程" aria-label="添加日程">+</button>
+      </form>
+      <p id="deskStatus" class="desk-status" role="status"></p>
+      <div class="agent-task-section">
+        <div class="agent-task-head">
+          <span>后台任务</span>
+          <button id="clearAgentTasks" type="button" title="清空已完成任务">清空已完成</button>
+        </div>
+        <form id="agentTaskForm" class="agent-task-form">
+          <input id="agentTaskInput" type="text" maxlength="500" placeholder="让她后台查资料/读文件，例如“查三家…做对比”" autocomplete="off" aria-label="后台任务内容">
+          <button type="submit">开始</button>
+        </form>
+        <p class="agent-task-help">只做搜索、读网页、读 Documents\鲸小深、记忆和提醒；不会打开应用。</p>
+        <ul id="agentTaskList" class="agent-task-list"></ul>
+      </div>
+      <footer class="desk-footer">
+        <button id="startFocus" class="desk-primary" type="button">专注 45 分钟</button>
+        <button id="wrapUp" class="desk-secondary" type="button">收工</button>
+      </footer>
+    </section>
+
+    <section id="settingsPanel" class="glass-panel settings-panel is-hidden" aria-label="DeepSeek 设置">
+      <header class="panel-header">
+        <div class="settings-heading">
+          <span class="eyebrow">DEEPSEEK · VOICE</span>
+          <strong>连接与语音</strong>
+        </div>
+        <button id="closeSettings" class="icon-button" type="button" title="关闭设置" aria-label="关闭设置">
+          <svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg>
+        </button>
+      </header>
+      <div class="settings-content">
+        <div class="settings-illustration" aria-hidden="true">
+          <svg viewBox="0 0 90 70"><path d="M10 43C10 25 24 13 44 13c15 0 26 7 31 19l11-8-2 19 2 16-13-7c-8 9-19 12-32 10C23 61 10 55 10 43Z" fill="currentColor"/><circle cx="39" cy="34" r="3" fill="white"/><path d="M22 15C15 3 24-2 28 8c3-10 13-8 10 3" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round"/></svg>
+          <div><strong>让鲸小深真正聪明起来</strong><span>使用你自己的 DeepSeek 账户</span></div>
+        </div>
+
+        <label class="field-label" for="modelSelect">聊天模型</label>
+        <select id="modelSelect"></select>
+        <p class="field-help">默认使用 DeepSeek Flash；需要更强能力时可切换 Pro。</p>
+
+        <div class="field-label-row">
+          <label class="field-label" for="apiKeyInput">API Key</label>
+          <button id="getApiKey" class="text-button" type="button">去官网获取</button>
+        </div>
+        <div class="key-input-wrap">
+          <input id="apiKeyInput" type="password" placeholder="留空则保留已保存的密钥" autocomplete="off" spellcheck="false">
+          <button id="toggleKeyVisibility" class="icon-button small" type="button" title="显示或隐藏密钥" aria-label="显示或隐藏密钥">
+            <svg viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+          </button>
+        </div>
+        <p id="keyStatus" class="field-help">密钥通过 Windows 系统加密后仅保存在本机。</p>
+
+        <div class="field-label-row voice-head">
+          <span class="field-label">语音</span>
+          <button id="testVoice" class="text-button" type="button">试听</button>
+        </div>
+        <div class="voice-row">
+          <label class="voice-check"><input id="voiceEnabled" type="checkbox"> 回复时朗读</label>
+          <select id="voiceEngine" aria-label="语音引擎">
+            <option value="edge">Edge TTS · 中文神经音色</option>
+            <option value="deepseek">DeepSeek · Stella/Tide</option>
+          </select>
+        </div>
+        <div class="voice-row" id="edgeVoiceRow">
+          <span class="voice-row-label">Edge 音色</span>
+          <select id="edgeVoice" aria-label="Edge 音色"></select>
+        </div>
+        <div class="voice-row" id="deepseekVoiceRow">
+          <span class="voice-row-label">DeepSeek 音色</span>
+          <select id="voiceSelect" aria-label="DeepSeek 音色">
+            <option value="stella">Stella · 女声</option>
+            <option value="tide">Tide · 男声</option>
+          </select>
+        </div>
+        <div class="voice-row">
+          <span class="voice-row-label">语速</span>
+          <select id="voiceRate" aria-label="语音语速">
+            <option value="0.8">0.8× · 慢</option>
+            <option value="1.0" selected>1.0× · 正常</option>
+            <option value="1.2">1.2× · 快</option>
+          </select>
+        </div>
+        <p id="voiceStatus" class="field-help">Edge TTS 免费在线，需要联网；非官方接口。</p>
+
+        <label class="voice-check hotword-check"><input id="hotwordEnabled" type="checkbox"> 待命听“鲸小深”或“小深”</label>
+        <p id="hotwordStatus" class="field-help">开启后麦克风常开，按 ASR 计费；隐藏到托盘会暂停。</p>
+
+        <label class="field-label" for="micSensitivity">麦克风灵敏度</label>
+        <select id="micSensitivity" aria-label="麦克风灵敏度">
+          <option value="high">高 · 说话轻或离得远</option>
+          <option value="normal">标准</option>
+          <option value="low">低 · 环境音乐多</option>
+        </select>
+        <p class="field-help">喊了没反应选“高”；音乐常被误识别选“低”。</p>
+
+        <label class="voice-check"><input id="notificationsEnabled" type="checkbox"> 桌面通知（专注结束/待办）</label>
+        <p class="field-help">Windows 通知；点击会把她叫到前面。</p>
+
+        <label class="voice-check"><input id="controlEnabled" type="checkbox"> 允许操作电脑（白名单 + 确认）</label>
+        <p class="field-help">只限打开应用/网址、音量、锁屏、截图、最小化；执行前确认。</p>
+
+        <label class="voice-check"><input id="autoStart" type="checkbox"> 开机自启</label>
+        <p class="field-help">登录 Windows 后自动启动桌宠；打包版生效。</p>
+
+        <div class="field-label-row">
+          <span class="field-label">自定义应用</span>
+          <button id="addCustomApp" class="text-button" type="button">添加 exe</button>
+          <button id="scanApps" class="text-button" type="button">扫描本机应用</button>
+        </div>
+        <input id="customAppName" maxlength="20" placeholder="别名，如 微信（可空）">
+        <div id="customAppList" class="custom-app-list"></div>
+        <p class="field-help">从开始菜单、桌面和已安装应用自动扫描；之后说“打开微信”即可。最多 500 个。</p>
+
+        <label class="voice-check"><input id="contextEnabled" type="checkbox"> 让她知道当前应用</label>
+        <p class="field-help">只读取前台应用名；窗口标题留在本机，不发模型。Ctrl+Alt+C 可把剪贴板放进输入框。</p>
+        <p id="currentAppStatus" class="field-help">当前应用：—</p>
+        <label class="voice-check"><input id="proactiveEnabled" type="checkbox"> 久坐提醒</label>
+        <p class="field-help">同一应用连续 50 分钟提醒一次；专注、深夜和面板打开时不打扰。</p>
+        <label class="voice-check"><input id="autoHideFullscreen" type="checkbox"> 全屏时自动隐藏</label>
+        <p class="field-help">看视频或玩游戏时躲起来，退出全屏后自动回来。Ctrl+Alt+N 可快速记事。</p>
+        <p class="field-help">Agent 状态文件：%APPDATA%\whale-girl-desktop-pet\agent-state.json</p>
+
+        <div class="field-label-row">
+          <span class="field-label">记忆</span>
+          <button id="clearMemory" class="text-button" type="button">清空</button>
+        </div>
+        <div id="memoryList" class="memory-list"></div>
+        <div class="memory-form">
+          <input id="memoryInput" maxlength="200" placeholder="记住：比如“我每周三晚上健身”">
+          <button id="addMemory" class="text-button" type="button">记住</button>
+        </div>
+        <p class="field-help">记忆会作为聊天上下文发给模型；最多 30 条，只在本机保存。</p>
+
+        <div class="field-label-row">
+          <span class="field-label">日志与诊断</span>
+          <button id="openLogs" class="text-button" type="button">打开日志</button>
+        </div>
+        <p class="field-help">崩溃和错误会写到本机 main.log；发我截图不如直接发日志。</p>
+        <div class="field-label-row">
+          <span class="field-label">更新</span>
+          <button id="checkUpdate" class="text-button" type="button">检查更新</button>
+          <button id="applyUpdate" class="text-button is-hidden" type="button">更新并重启</button>
+        </div>
+        <p id="updateStatus" class="field-help">当前版本：—</p>
+
+        <label class="voice-check"><input id="localAgentEnabled" type="checkbox"> 本地小 Agent</label>
+        <p class="field-help">能搜网页、读 Documents\鲸小深、打开白名单应用；不能改文件或执行代码。</p>
+        <div class="field-label-row">
+          <span class="field-label">剪贴板</span>
+          <button id="readClipboard" class="text-button" type="button">读取</button>
+        </div>
+        <p class="field-help">读取后可直接在快捷输入框里总结、翻译、解释或改写。</p>
+
+        <div class="field-label-row">
+          <span class="field-label">动作</span>
+          <button id="tryMotion" class="text-button" type="button">让她动一下</button>
+        </div>
+        <p class="field-help">随机播放一个整体动作，不需要新素材。</p>
+
+        <div id="settingsMessage" class="settings-message" role="status"></div>
+        <button id="saveSettings" class="primary-button" type="button">保存并连接</button>
+        <button id="clearApiKey" class="secondary-button" type="button">清除已保存密钥</button>
+        <button id="openApiDocs" class="docs-link" type="button">查看 DeepSeek API 官方文档</button>
+      </div>
+    </section>
+
+    <div id="focusChip" class="focus-chip is-hidden" role="status">
+      <span class="focus-dot"></span>
+      <span>专注中</span>
+      <strong id="focusTime">45:00</strong>
+      <button id="stopFocus" type="button" title="结束专注" aria-label="结束专注">×</button>
+    </div>
+
+    <div id="speechStack" class="speech-stack">
+    <section id="quickTalk" class="quick-talk is-hidden" aria-label="直接对话">
+      <form id="quickForm" class="quick-form">
+        <button id="quickMic" class="quick-icon" type="button" title="点击说话" aria-label="语音输入">
+          <svg viewBox="0 0 24 24"><path d="M12 3a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3Z"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M9 21h6"/></svg>
+        </button>
+        <input id="quickInput" type="text" maxlength="2000" placeholder="直接和鲸小深说…" autocomplete="off" aria-label="直接对话内容">
+        <button id="quickSpeakToggle" class="quick-icon" type="button" title="语音回复" aria-label="切换语音回复">
+          <svg viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9H4Z"/><path d="M16 9a4 4 0 0 1 0 6"/></svg>
+        </button>
+        <button class="quick-send" type="submit" title="发送" aria-label="发送">↑</button>
+        <button id="quickExpand" class="quick-icon" type="button" title="展开完整对话" aria-label="展开完整对话">
+          <svg viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3"/></svg>
+        </button>
+        <button id="quickClose" class="quick-icon" type="button" title="收起" aria-label="收起">
+          <svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg>
+        </button>
+      </form>
+      <div id="clipboardActions" class="clipboard-actions is-hidden">
+        <span class="clipboard-label">剪贴板</span>
+        <button type="button" data-clipboard-action="summarize">总结</button>
+        <button type="button" data-clipboard-action="translate">翻译</button>
+        <button type="button" data-clipboard-action="explain">解释</button>
+        <button type="button" data-clipboard-action="rewrite">改写</button>
+      </div>
+      <p id="quickStatus" class="quick-status" role="status"></p>
+    </section>
+
+    <div id="speechBubble" class="speech-bubble" role="status">
+      <span id="speechText">鲸小深游过来陪你啦。</span>
+      <div id="scheduleActions" class="schedule-actions is-hidden">
+        <button type="button" data-schedule-action="done">完成</button>
+        <button type="button" data-schedule-action="snooze">稍后 5 分钟</button>
+      </div>
+      <svg class="speech-tail" viewBox="0 0 34 18" aria-hidden="true">
+        <path d="M1 1 L12 11 Q17 16 22 11 L33 1"></path>
+      </svg>
+      <i></i>
+    </div>
+    </div>
+
+    <section id="petStage" class="pet-stage" aria-label="可拖动的鲸鱼娘桌宠">
+      <div class="ocean-glow"></div>
+      <div class="orbit orbit-one"></div>
+      <div class="orbit orbit-two"></div>
+      <span class="ambient-bubble bubble-one"></span>
+      <span class="ambient-bubble bubble-two"></span>
+      <span class="ambient-bubble bubble-three"></span>
+      <div id="petCharacter" class="pet-character">
+        <div id="petMotion" class="pet-motion">
+          <div id="petLook" class="pet-look">
+            <img id="petImage" src="../assets/whale-girl-transparent.png" alt="蓝白色原创鲸鱼娘鲸小深" draggable="false">
+            <video id="petAnimation" class="pet-animation" muted playsinline preload="auto" aria-hidden="true"></video>
+            <div class="eye-overlay eye-left" aria-hidden="true"></div>
+            <div class="eye-overlay eye-right" aria-hidden="true"></div>
+          </div>
+        </div>
+      </div>
+      <div class="pet-shadow"></div>
+      <div id="particleLayer" class="particle-layer" aria-hidden="true"></div>
+    </section>
+
+    <span id="petEmote" class="pet-emote" aria-hidden="true"></span>
+
+    <div class="pet-nameplate">
+      <span class="nameplate-star"></span>
+      <div><strong>鲸小深</strong><small>WHALE GIRL</small></div>
+      <span id="modeBadge" class="mode-badge">工作中</span>
+      <span id="hotwordBadge" class="hotword-badge is-hidden">待命</span>
+      <span id="controlBadge" class="control-badge is-hidden">控制中</span>
+      <span id="agentBadge" class="agent-badge is-hidden"></span>
+    </div>
+
+    <nav class="pet-toolbar" aria-label="桌宠工具栏">
+      <button id="toggleChat" type="button" title="聊天" aria-label="打开或关闭聊天">
+        <svg viewBox="0 0 24 24"><path d="M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4Z"/><path d="M8 9h8M8 13h5"/></svg>
+      </button>
+      <button id="toggleDesk" type="button" title="今日便签" aria-label="打开或关闭今日便签">
+        <svg viewBox="0 0 24 24"><path d="M9 4h9a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h3Z"/><path d="M9 4v3h6V4M8 11h8M8 15h5"/></svg>
+      </button>
+      <button id="toggleHotword" type="button" title="待命听“鲸小深”" aria-label="待命听鲸小深">
+        <svg viewBox="0 0 24 24"><path d="M4 10a8 8 0 0 1 16 0v4a4 4 0 0 1-4 4h-2"/><path d="M8 10a4 4 0 0 1 8 0v4a2 2 0 0 1-4 0"/></svg>
+      </button>
+      <button id="toggleTop" class="active" type="button" title="取消置顶" aria-label="切换窗口置顶">
+        <svg viewBox="0 0 24 24"><path d="m12 17 5-5-2-2V4l-2-2H11L9 4v6l-2 2Z"/><path d="M12 17v5"/></svg>
+      </button>
+      <button id="toggleVoice" type="button" title="语音回复" aria-label="切换语音回复">
+        <svg viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9H4Z"/><path d="M16 9a4 4 0 0 1 0 6"/></svg>
+      </button>
+      <button id="openSettings" type="button" title="设置" aria-label="打开设置">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-2.83 2.83-.06-.06a1.7 1.7 0 0 0-1.88-.34 1.7 1.7 0 0 0-1.03 1.56V21h-4v-.08A1.7 1.7 0 0 0 9 19.37a1.7 1.7 0 0 0-1.88.34l-.06.06-2.83-2.83.06-.06A1.7 1.7 0 0 0 4.63 15a1.7 1.7 0 0 0-1.55-1.03H3v-4h.08A1.7 1.7 0 0 0 4.63 9a1.7 1.7 0 0 0-.34-1.88l-.06-.06 2.83-2.83.06.06A1.7 1.7 0 0 0 9 4.63a1.7 1.7 0 0 0 1-1.55V3h4v.08A1.7 1.7 0 0 0 15 4.63a1.7 1.7 0 0 0 1.88-.34l.06-.06 2.83 2.83-.06.06A1.7 1.7 0 0 0 19.37 9c.12.61.63 1.04 1.25 1.06H21v4h-.08A1.7 1.7 0 0 0 19.4 15Z"/></svg>
+      </button>
+      <button id="hidePet" type="button" title="隐藏到托盘" aria-label="隐藏到托盘">
+        <svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg>
+      </button>
+    </nav>
+  </main>
+
+  <div id="controlConfirm" class="control-confirm is-hidden" role="dialog" aria-modal="true" aria-labelledby="controlConfirmTitle">
+    <div class="control-confirm-card">
+      <span class="control-confirm-kicker">她请求操作电脑</span>
+      <strong id="controlConfirmTitle"></strong>
+      <p id="controlConfirmDetail"></p>
+      <div class="control-confirm-actions">
+        <button id="controlCancel" class="text-button" type="button">取消</button>
+        <button id="controlAllow" class="primary-button" type="button">允许</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="action-parser.js" defer></script>
+  <script src="renderer.js" defer></script>
+</body>
+</html>
