@@ -62,10 +62,12 @@
     "playwright-core": "^1.65.2"
   },
   "dependencies": {
-    "active-win": "^8.2.1",
     "msedge-tts": "^2.1.1"
   },
   "overrides": {
     "tar": "^7.5.2"
+  },
+  "optionalDependencies": {
+    "active-win": "^8.2.1"
   }
 }
