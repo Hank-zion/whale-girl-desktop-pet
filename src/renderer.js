@@ -22,9 +22,9 @@ const elements = {
   petLook: byId('petLook'),
   petEmote: byId('petEmote'),
   petImage: byId('petImage'),
-  petIdleVideo: byId('petIdleVideo'),
   petAnimation: byId('petAnimation'),
   tryMotion: byId('tryMotion'),
+  tryDerived: byId('tryDerived'),
   particleLayer: byId('particleLayer'),
   toggleTop: byId('toggleTop'),
   modeBadge: byId('modeBadge'),
@@ -167,7 +167,6 @@ let emoteTimer = null;
 let lastIdleAction = '';
 let previewAnimation = '';
 let previewTimer = null;
-let idleVideoActive = false;
 let clipboardDraft = '';
 let memoryFacts = [];
 let agentStatusState = null;
@@ -3069,7 +3068,8 @@ const IDLE_ACTIONS = [
   { name: 'shake', duration: 900, weight: 1, modes: ['work', 'focus'], emote: '!' },
   { name: 'lean', duration: 2000, weight: 2, modes: ['work', 'rest'], emote: '~' },
   { name: 'nod', duration: 1100, weight: 1, modes: ['work', 'focus'], emote: '!' },
-  { name: 'wiggle', duration: 1600, weight: 1, modes: ['rest'], emote: '♪' }
+  { name: 'wiggle', duration: 1600, weight: 1, modes: ['rest'], emote: '♪' },
+  { name: 'derived', duration: 5200, weight: 2, modes: ['rest'], video: 'derived' }
 ];
 
 const IDLE_CLASSES = IDLE_ACTIONS.map((action) => `alive-${action.name}`);
@@ -3107,37 +3107,11 @@ function playIdleMotion(name, emote) {
 
 const PET_ANIMATIONS = {
   swim: { src: '../assets/anim-v0.1/swim.webm', loop: true, playMs: 2200 },
-  wave: { src: '../assets/anim-v0.1/wave.webm', loop: false, playMs: 1300 }
+  wave: { src: '../assets/anim-v0.1/wave.webm', loop: false, playMs: 1300 },
+  derived: { src: '../assets/anim-v0.1/idle-transparent.webm', loop: false, playMs: 5080 }
 };
 
-function activateIdleVideo() {
-  const video = elements.petIdleVideo;
-  if (!video || video.readyState < 2) return;
-  idleVideoActive = true;
-  elements.petCharacter.classList.add('idle-video-active');
-  elements.petImage.classList.add('is-hidden');
-  video.play().catch(() => {});
-  rebuildHitMask();
-}
-
-function initIdleVideo() {
-  const video = elements.petIdleVideo;
-  if (!video) return;
-  video.addEventListener('loadeddata', activateIdleVideo, { once: true });
-  video.addEventListener('error', () => {
-    idleVideoActive = false;
-    elements.petCharacter.classList.remove('idle-video-active');
-    elements.petImage.classList.remove('is-hidden');
-    rebuildHitMask();
-  }, { once: true });
-  if (video.readyState >= 2) activateIdleVideo();
-  else video.play().catch(() => {});
-}
-
 function playPetAnimation(name, options = {}) {
-  // The old 2D action clips are a different art style; keep the new idle
-  // animation until matching transparent action clips are supplied.
-  if (idleVideoActive) return false;
   const animation = PET_ANIMATIONS[name];
   if (!animation || !elements.petAnimation) return false;
   const hold = Boolean(options.hold);
@@ -3176,7 +3150,6 @@ function stopPetAnimation(resume = true) {
   elements.petImage.classList.remove('is-hidden');
   elements.petCharacter.classList.remove('anim-preview');
   previewAnimation = '';
-  if (idleVideoActive) elements.petImage.classList.add('is-hidden');
   rebuildHitMask();
   if (resume) scheduleIdleAction(5000);
 }
@@ -3223,6 +3196,13 @@ function playIdleAction(forcedName) {
         action = entry;
         break;
       }
+    }
+  }
+  if (action.video) {
+    if (playPetAnimation(action.video)) {
+      lastIdleAction = action.name;
+      scheduleIdleAction(7000 + Math.random() * 7000);
+      return;
     }
   }
   playIdleMotion(action.name, action.emote);
@@ -3483,13 +3463,9 @@ function rebuildHitMask() {
   ctx.scale(HIT_MASK_SCALE, HIT_MASK_SCALE);
 
   const video = elements.petAnimation;
-  const idleVideo = elements.petIdleVideo;
-  let source = elements.petImage;
-  if (video && video.classList.contains('is-visible') && video.readyState >= 2) {
-    source = video;
-  } else if (idleVideoActive && idleVideo && idleVideo.readyState >= 2) {
-    source = idleVideo;
-  }
+  const source = video && video.classList.contains('is-visible') && video.readyState >= 2
+    ? video
+    : elements.petImage;
   if (source) {
     const rect = source.getBoundingClientRect();
     if (rect.width > 0 && rect.height > 0) {
@@ -4084,6 +4060,11 @@ elements.tryMotion.addEventListener('click', () => {
   playIdleAction();
 });
 
+elements.tryDerived.addEventListener('click', () => {
+  closeDesk();
+  playIdleAction('derived');
+});
+
 
 document.addEventListener('keydown', (event) => {
   if (event.key !== 'Escape') return;
@@ -4377,9 +4358,7 @@ async function initialize() {
     }).catch(() => {});
   }
 
-  initIdleVideo();
-  lastInteraction = Date.now();
-}
+  lastInteraction = Date.now();}
 
 if (new URLSearchParams(window.location.search).has('dev')) {
   window.__petDev = {
