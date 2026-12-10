@@ -22,6 +22,7 @@ const elements = {
   petLook: byId('petLook'),
   petEmote: byId('petEmote'),
   petImage: byId('petImage'),
+  petIdleVideo: byId('petIdleVideo'),
   petAnimation: byId('petAnimation'),
   tryMotion: byId('tryMotion'),
   particleLayer: byId('particleLayer'),
@@ -166,6 +167,7 @@ let emoteTimer = null;
 let lastIdleAction = '';
 let previewAnimation = '';
 let previewTimer = null;
+let idleVideoActive = false;
 let clipboardDraft = '';
 let memoryFacts = [];
 let agentStatusState = null;
@@ -3108,7 +3110,34 @@ const PET_ANIMATIONS = {
   wave: { src: '../assets/anim-v0.1/wave.webm', loop: false, playMs: 1300 }
 };
 
+function activateIdleVideo() {
+  const video = elements.petIdleVideo;
+  if (!video || video.readyState < 2) return;
+  idleVideoActive = true;
+  elements.petCharacter.classList.add('idle-video-active');
+  elements.petImage.classList.add('is-hidden');
+  video.play().catch(() => {});
+  rebuildHitMask();
+}
+
+function initIdleVideo() {
+  const video = elements.petIdleVideo;
+  if (!video) return;
+  video.addEventListener('loadeddata', activateIdleVideo, { once: true });
+  video.addEventListener('error', () => {
+    idleVideoActive = false;
+    elements.petCharacter.classList.remove('idle-video-active');
+    elements.petImage.classList.remove('is-hidden');
+    rebuildHitMask();
+  }, { once: true });
+  if (video.readyState >= 2) activateIdleVideo();
+  else video.play().catch(() => {});
+}
+
 function playPetAnimation(name, options = {}) {
+  // The old 2D action clips are a different art style; keep the new idle
+  // animation until matching transparent action clips are supplied.
+  if (idleVideoActive) return false;
   const animation = PET_ANIMATIONS[name];
   if (!animation || !elements.petAnimation) return false;
   const hold = Boolean(options.hold);
@@ -3147,6 +3176,7 @@ function stopPetAnimation(resume = true) {
   elements.petImage.classList.remove('is-hidden');
   elements.petCharacter.classList.remove('anim-preview');
   previewAnimation = '';
+  if (idleVideoActive) elements.petImage.classList.add('is-hidden');
   rebuildHitMask();
   if (resume) scheduleIdleAction(5000);
 }
@@ -3453,9 +3483,13 @@ function rebuildHitMask() {
   ctx.scale(HIT_MASK_SCALE, HIT_MASK_SCALE);
 
   const video = elements.petAnimation;
-  const source = video && video.classList.contains('is-visible') && video.readyState >= 2
-    ? video
-    : elements.petImage;
+  const idleVideo = elements.petIdleVideo;
+  let source = elements.petImage;
+  if (video && video.classList.contains('is-visible') && video.readyState >= 2) {
+    source = video;
+  } else if (idleVideoActive && idleVideo && idleVideo.readyState >= 2) {
+    source = idleVideo;
+  }
   if (source) {
     const rect = source.getBoundingClientRect();
     if (rect.width > 0 && rect.height > 0) {
@@ -4343,6 +4377,7 @@ async function initialize() {
     }).catch(() => {});
   }
 
+  initIdleVideo();
   lastInteraction = Date.now();
 }
 
