@@ -3114,8 +3114,8 @@ const PET_ANIMATIONS = {
   swim: { src: '../assets/anim-v0.1/swim.webm', loop: true, playMs: 2200 },
   wave: { src: '../assets/anim-v0.1/wave.webm', loop: false, playMs: 1300 },
   derived: { src: '../assets/anim-v0.1/idle-transparent.webm', loop: false, playMs: 5080 },
-  sleep: { src: '../assets/anim-v0.1/sleep_transparent.webm', loop: true, playMs: 3334 },
-  spray: { src: '../assets/anim-v0.1/spray_transparent.webm', loop: false, playMs: 5750 }
+  sleep: { src: '../assets/anim-v0.1/sleep_transparent.webm', loop: true, playMs: 3334, scale: 1.305 },
+  spray: { src: '../assets/anim-v0.1/spray_transparent.webm', loop: false, playMs: 5750, scale: 1.297 }
 };
 
 function playPetAnimation(name, options = {}) {
@@ -3130,6 +3130,8 @@ function playPetAnimation(name, options = {}) {
   const video = elements.petAnimation;
   video.loop = hold || Boolean(animation.loop);
   video.muted = true;
+  video.style.transformOrigin = '50% 50%';
+  video.style.transform = animation.scale ? `scale(${animation.scale})` : '';
   video.src = animation.src;
   video.currentTime = 0;
   video.classList.add('is-visible');
@@ -3153,6 +3155,7 @@ function stopPetAnimation(resume = true) {
   if (video) {
     video.pause();
     video.classList.remove('is-visible');
+    video.style.transform = '';
   }
   elements.petImage.classList.remove('is-hidden');
   elements.petCharacter.classList.remove('anim-preview');
