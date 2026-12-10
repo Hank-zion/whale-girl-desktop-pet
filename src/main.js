@@ -1533,12 +1533,20 @@ function handleLocalWakeLine(line) {
   if (!value) return;
   if (value.startsWith('WAKE')) {
     writeLog('info', 'local wake detected', value.slice(5, 120));
-    stopLocalWake(true);
+    stopLocalWake(true, 'wake');
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('ui:local-wake');
     }
   } else if (value === 'LISTENING' || value === 'READY') {
     writeLog('info', `local wake ${value.toLowerCase()}`);
+  } else if (value === 'DETECTED') {
+    writeLog('info', 'local wake heard audio');
+  } else if (value.startsWith('REJECT:')) {
+    writeLog('info', 'local wake rejected', value.slice(7, 160));
+  } else if (value.startsWith('ERR:')) {
+    writeLog('error', 'local wake error', value.slice(4, 300));
+  } else if (value === 'DICTATION_UNAVAILABLE') {
+    writeLog('warn', 'local wake dictation unavailable');
   }
 }
 
@@ -1598,7 +1606,10 @@ function startLocalWake() {
   }
 }
 
-function stopLocalWake(intentional = true) {
+function stopLocalWake(intentional = true, reason = '') {
+  if (localWakeProcess) {
+    writeLog('info', 'local wake stop', reason || 'unknown');
+  }
   localWakeStopping = Boolean(intentional);
   clearTimeout(localWakeRestartTimer);
   localWakeRestartTimer = null;
@@ -1614,7 +1625,7 @@ function setLocalWakeEnabled(value) {
   if (localWakeEnabled) {
     startLocalWake();
   } else {
-    stopLocalWake(true);
+    stopLocalWake(true, 'disabled');
   }
   return { ok: true, enabled: localWakeEnabled };
 }
@@ -2024,7 +2035,7 @@ function registerIpc() {
   ipcMain.handle('foreground:get', () => lastForeground);
   ipcMain.handle('local-wake:set', (_event, value) => setLocalWakeEnabled(value));
   ipcMain.handle('local-wake:pause', () => {
-    stopLocalWake(true);
+    stopLocalWake(true, 'pause');
     return { ok: true };
   });
   ipcMain.handle('local-wake:resume', () => resumeLocalWake());
@@ -2749,7 +2760,7 @@ if (!gotLock) {
 
 app.on('will-quit', () => {
   globalShortcut.unregisterAll();
-  stopLocalWake(true);
+  stopLocalWake(true, 'quit');
   stopForegroundWatcher();
   stopAgentWatcher();
   stopReminderScheduler();
