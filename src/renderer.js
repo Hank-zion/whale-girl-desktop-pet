@@ -25,6 +25,8 @@ const elements = {
   petAnimation: byId('petAnimation'),
   tryMotion: byId('tryMotion'),
   tryDerived: byId('tryDerived'),
+  trySpray: byId('trySpray'),
+  trySleep: byId('trySleep'),
   particleLayer: byId('particleLayer'),
   toggleTop: byId('toggleTop'),
   modeBadge: byId('modeBadge'),
@@ -2847,6 +2849,7 @@ function goToSleep(silent = false) {
   elements.petCharacter.classList.add('sleeping');
   setMode('sleep');
   resetGaze();
+  playPetAnimation('sleep', { hold: true });
   if (!silent) showSpeech(line('sleep'), 2800);
 }
 
@@ -2854,6 +2857,7 @@ function wakeUp(silent = false) {
   if (!sleeping) return;
   sleeping = false;
   elements.petCharacter.classList.remove('sleeping');
+  stopPetAnimation();
   setMode(computeMode());
   lastInteraction = Date.now();
   scheduleIdleAction(2600);
@@ -3069,7 +3073,8 @@ const IDLE_ACTIONS = [
   { name: 'lean', duration: 2000, weight: 2, modes: ['work', 'rest'], emote: '~' },
   { name: 'nod', duration: 1100, weight: 1, modes: ['work', 'focus'], emote: '!' },
   { name: 'wiggle', duration: 1600, weight: 1, modes: ['rest'], emote: '♪' },
-  { name: 'derived', duration: 5200, weight: 2, modes: ['rest'], video: 'derived' }
+  { name: 'derived', duration: 5200, weight: 2, modes: ['rest'], video: 'derived' },
+  { name: 'spray', duration: 5750, weight: 2, modes: ['rest'], video: 'spray' }
 ];
 
 const IDLE_CLASSES = IDLE_ACTIONS.map((action) => `alive-${action.name}`);
@@ -3108,7 +3113,9 @@ function playIdleMotion(name, emote) {
 const PET_ANIMATIONS = {
   swim: { src: '../assets/anim-v0.1/swim.webm', loop: true, playMs: 2200 },
   wave: { src: '../assets/anim-v0.1/wave.webm', loop: false, playMs: 1300 },
-  derived: { src: '../assets/anim-v0.1/idle-transparent.webm', loop: false, playMs: 5080 }
+  derived: { src: '../assets/anim-v0.1/idle-transparent.webm', loop: false, playMs: 5080 },
+  sleep: { src: '../assets/anim-v0.1/sleep_transparent.webm', loop: true, playMs: 3334 },
+  spray: { src: '../assets/anim-v0.1/spray_transparent.webm', loop: false, playMs: 5750 }
 };
 
 function playPetAnimation(name, options = {}) {
@@ -4063,6 +4070,16 @@ elements.tryMotion.addEventListener('click', () => {
 elements.tryDerived.addEventListener('click', () => {
   closeDesk();
   playIdleAction('derived');
+});
+
+elements.trySpray.addEventListener('click', () => {
+  closeDesk();
+  playIdleAction('spray');
+});
+
+elements.trySleep.addEventListener('click', () => {
+  closeDesk();
+  goToSleep();
 });
 
 
