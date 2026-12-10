@@ -68,6 +68,8 @@ const elements = {
   voiceStatus: byId('voiceStatus'),
   hotwordEnabled: byId('hotwordEnabled'),
   hotwordStatus: byId('hotwordStatus'),
+  localWakeEnabled: byId('localWakeEnabled'),
+  localWakeStatus: byId('localWakeStatus'),
   micSensitivity: byId('micSensitivity'),
   controlEnabled: byId('controlEnabled'),
   autoStart: byId('autoStart'),
@@ -138,6 +140,7 @@ const DEFAULT_LIFE = {
   speakReplies: false,
   hotword: false,
   hotwordHinted: false,
+  localWake: false,
   wakeOnLaunch: true,
   micSensitivity: 'normal',
   notifications: true,
@@ -995,6 +998,12 @@ async function showSettings(from = 'pet') {
   elements.hotwordStatus.textContent = hotwordActive
     ? (lastHotwordHeard ? `上次听到：${lastHotwordHeard}` : '待命中：喊“鲸小深”或“小深”就行。')
     : '开启后麦克风常开，按 ASR 计费；隐藏到托盘会暂停。';
+  if (elements.localWakeEnabled) elements.localWakeEnabled.checked = Boolean(life.localWake);
+  if (life.localWake) {
+    updateLocalWakeStatus('本地待命中：喊“鲸小深”开始持续对话，待机音频不上传。');
+  } else {
+    updateLocalWakeStatus('本地识别“鲸小深”，待机音频不上传；唤醒后进入持续对话。需要 Windows 中文语音组件。');
+  }
   elements.micSensitivity.value = micSensitivity;
   elements.notificationsEnabled.checked = life.notifications !== false;
   elements.controlEnabled.checked = life.controlEnabled === true;
@@ -2006,6 +2015,9 @@ async function beginContinuousVoice() {
     setQuickStatus('这台机器没有可用的麦克风。', 'error');
     return;
   }
+  if (life.localWake) {
+    try { await window.pet.pauseLocalWake(); } catch { /* local wake is optional */ }
+  }
   if (hotwordActive) stopHotword(true, false);
   continuousVoiceActive = true;
   setContinuousUi(true);
@@ -2025,6 +2037,46 @@ function stopContinuousVoice(reason = 'manual') {
   if (reason === 'manual' || reason === 'voice') {
     showSpeech('好，先聊到这。', 2600);
   }
+  if (life.localWake) {
+    window.pet.resumeLocalWake().catch(() => {});
+  }
+}
+
+function updateLocalWakeStatus(text, isError = false) {
+  if (!elements.localWakeStatus) return;
+  elements.localWakeStatus.textContent = text;
+  elements.localWakeStatus.classList.toggle('error', Boolean(isError));
+}
+
+async function setLocalWakeMode(value) {
+  const enabled = Boolean(value);
+  if (enabled && continuousVoiceActive) {
+    if (elements.localWakeEnabled) elements.localWakeEnabled.checked = false;
+    updateLocalWakeStatus('先结束持续对话，再开启本地唤醒。', true);
+    return false;
+  }
+  if (enabled) {
+    if (hotwordActive) stopHotword(true, false);
+    if (elements.localWakeEnabled) elements.localWakeEnabled.checked = true;
+    const result = await window.pet.setLocalWake(true).catch(() => ({ ok: false }));
+    if (!result?.ok) {
+      life.localWake = false;
+      saveLife();
+      if (elements.localWakeEnabled) elements.localWakeEnabled.checked = false;
+      updateLocalWakeStatus('本地唤醒启动失败，检查 Windows 中文语音组件。', true);
+      return false;
+    }
+    life.localWake = true;
+    saveLife();
+    updateLocalWakeStatus('本地待命中：喊“鲸小深”开始持续对话，待机音频不上传。');
+    return true;
+  }
+  life.localWake = false;
+  saveLife();
+  if (elements.localWakeEnabled) elements.localWakeEnabled.checked = false;
+  await window.pet.setLocalWake(false).catch(() => {});
+  updateLocalWakeStatus('本地唤醒已关闭。');
+  return false;
 }
 
 function scheduleContinuousListening(delay = 300) {
@@ -2327,6 +2379,10 @@ function updateHotwordSetting(text, isError = false) {
 }
 
 async function startHotword() {
+  if (life.localWake) {
+    showSpeech('本地唤醒已开启，喊“鲸小深”就行。', 2600);
+    return;
+  }
   if (hotwordActive || hotwordStarting) return;
   if (!appState.hasApiKey) {
     setQuickStatus('先在设置里连接 DeepSeek，才能待命。', 'error');
@@ -3773,6 +3829,10 @@ elements.hotwordEnabled.addEventListener('change', async () => {
   }
 });
 
+elements.localWakeEnabled.addEventListener('change', async () => {
+  await setLocalWakeMode(elements.localWakeEnabled.checked);
+});
+
 elements.micSensitivity.addEventListener('change', () => {
   const value = ['high', 'normal', 'low'].includes(elements.micSensitivity.value)
     ? elements.micSensitivity.value
@@ -4144,8 +4204,25 @@ async function initialize() {
     .catch(() => {});
 
   window.pet.onToggleHotword(() => toggleHotword());
+  window.pet.onLocalWake(async () => {
+    if (busy || quickBusy) {
+      setTimeout(() => {
+        if (!continuousVoiceActive) window.pet.resumeLocalWake().catch(() => {});
+      }, 1800);
+      return;
+    }
+    await openQuickTalk();
+    await beginContinuousVoice();
+    if (!continuousVoiceActive) {
+      window.pet.resumeLocalWake().catch(() => {});
+    }
+  });
   document.addEventListener('visibilitychange', () => {
     if (document.hidden && continuousVoiceActive) stopContinuousVoice('hidden');
+    if (life.localWake) {
+      if (document.hidden) window.pet.pauseLocalWake().catch(() => {});
+      else if (!continuousVoiceActive) window.pet.resumeLocalWake().catch(() => {});
+    }
   });
   window.pet.onStopControl(() => {
     cancelControlConfirm();
@@ -4154,10 +4231,15 @@ async function initialize() {
   window.pet.onSystemPause(() => {
     stopHotword(true, false);
     if (continuousVoiceActive) stopContinuousVoice('hidden');
+    if (life.localWake) window.pet.pauseLocalWake().catch(() => {});
     stopAudio();
   });
   window.pet.onSystemResume(() => {
     refreshMode();
+    if (life.localWake) {
+      window.pet.resumeLocalWake().catch(() => {});
+      return;
+    }
     if (life.wakeOnLaunch && appState.hasApiKey && !hotwordActive) {
       setTimeout(() => {
         if (!document.hidden && !hotwordActive) startHotword();
@@ -4244,10 +4326,21 @@ async function initialize() {
     }, 2400);
   }
 
-  if (life.wakeOnLaunch && appState.hasApiKey) {
+  if (life.wakeOnLaunch && appState.hasApiKey && !life.localWake) {
     setTimeout(() => {
       if (!document.hidden && !hotwordActive) startHotword();
     }, 1300);
+  }
+
+  if (life.localWake) {
+    window.pet.setLocalWake(true).then((result) => {
+      if (!result?.ok) {
+        life.localWake = false;
+        saveLife();
+        if (elements.localWakeEnabled) elements.localWakeEnabled.checked = false;
+        updateLocalWakeStatus('本地唤醒启动失败，检查 Windows 中文语音组件。', true);
+      }
+    }).catch(() => {});
   }
 
   lastInteraction = Date.now();

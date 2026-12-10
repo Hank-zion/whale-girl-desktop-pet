@@ -16,6 +16,12 @@ contextBridge.exposeInMainWorld('pet', {
   getAutoStart: () => ipcRenderer.invoke('autostart:get'),
   setAutoStart: (value) => ipcRenderer.invoke('autostart:set', value),
   getForeground: () => ipcRenderer.invoke('foreground:get'),
+  setLocalWake: (value) => ipcRenderer.invoke('local-wake:set', value),
+  pauseLocalWake: () => ipcRenderer.invoke('local-wake:pause'),
+  resumeLocalWake: () => ipcRenderer.invoke('local-wake:resume'),
+  onLocalWake: (callback) => {
+    ipcRenderer.on('ui:local-wake', () => callback());
+  },
   readClipboard: () => ipcRenderer.invoke('clipboard:read'),
   onForeground: (callback) => ipcRenderer.on('ui:foreground', (_event, value) => callback(value)),
   getAgentStatus: () => ipcRenderer.invoke('agent:get'),

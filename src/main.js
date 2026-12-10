@@ -69,6 +69,10 @@ let hiddenForFullscreen = false;
 let agentStateFile = '';
 let lastAgentState = { status: 'idle', message: '' };
 let positionTimer = null;
+let localWakeProcess = null;
+let localWakeEnabled = false;
+let localWakeStopping = false;
+let localWakeRestartTimer = null;
 
 function settingsPath() {
   return path.join(app.getPath('userData'), 'settings.json');
@@ -1477,8 +1481,7 @@ function startTopmostWatchdog() {
 let foregroundTimer = null;
 let foregroundActiveWindow = null;
 
-function updateFullscreenVisibility(info) {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
+function updateFullscreenVisibility(info) {  if (!mainWindow || mainWindow.isDestroyed()) return;
   if (readSettings().autoHideFullscreen === false) {
     if (hiddenForFullscreen) {
       hiddenForFullscreen = false;
@@ -1516,6 +1519,109 @@ function updateFullscreenVisibility(info) {
     hiddenForFullscreen = false;
     mainWindow.showInactive();
   }
+}
+
+function localWakeScriptPath() {
+  if (app.isPackaged) {
+    return path.join(process.resourcesPath, 'app.asar.unpacked', 'src', 'local-wake.ps1');
+  }
+  return path.join(__dirname, 'local-wake.ps1');
+}
+
+function handleLocalWakeLine(line) {
+  const value = String(line || '').trim();
+  if (!value) return;
+  if (value.startsWith('WAKE')) {
+    writeLog('info', 'local wake detected', value.slice(5, 120));
+    stopLocalWake(true);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('ui:local-wake');
+    }
+  } else if (value === 'LISTENING' || value === 'READY') {
+    writeLog('info', `local wake ${value.toLowerCase()}`);
+  }
+}
+
+function startLocalWake() {
+  if (!localWakeEnabled || localWakeProcess) return;
+  const script = localWakeScriptPath();
+  if (!fs.existsSync(script)) {
+    writeLog('error', 'local wake script missing', script);
+    return;
+  }
+  clearTimeout(localWakeRestartTimer);
+  localWakeRestartTimer = null;
+  localWakeStopping = false;
+  try {
+    const child = spawn('powershell.exe', [
+      '-NoProfile',
+      '-NonInteractive',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-File',
+      script
+    ], {
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe']
+    });
+    localWakeProcess = child;
+    let buffer = '';
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => {
+      buffer += chunk;
+      let index = buffer.indexOf('\n');
+      while (index >= 0) {
+        handleLocalWakeLine(buffer.slice(0, index));
+        buffer = buffer.slice(index + 1);
+        index = buffer.indexOf('\n');
+      }
+    });
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (chunk) => {
+      const message = String(chunk || '').trim();
+      if (message) writeLog('warn', 'local wake stderr', message.slice(0, 500));
+    });
+    child.on('error', (error) => {
+      writeLog('error', 'local wake spawn failed', error?.message || String(error));
+    });
+    child.on('exit', (code, signal) => {
+      if (localWakeProcess === child) localWakeProcess = null;
+      writeLog('info', 'local wake exit', JSON.stringify({ code, signal }));
+      if (localWakeEnabled && !localWakeStopping) {
+        localWakeRestartTimer = setTimeout(() => {
+          if (localWakeEnabled) startLocalWake();
+        }, 5000);
+      }
+    });
+  } catch (error) {
+    writeLog('error', 'local wake start failed', error?.message || String(error));
+  }
+}
+
+function stopLocalWake(intentional = true) {
+  localWakeStopping = Boolean(intentional);
+  clearTimeout(localWakeRestartTimer);
+  localWakeRestartTimer = null;
+  const child = localWakeProcess;
+  localWakeProcess = null;
+  if (child) {
+    try { child.kill(); } catch { /* already gone */ }
+  }
+}
+
+function setLocalWakeEnabled(value) {
+  localWakeEnabled = Boolean(value);
+  if (localWakeEnabled) {
+    startLocalWake();
+  } else {
+    stopLocalWake(true);
+  }
+  return { ok: true, enabled: localWakeEnabled };
+}
+
+function resumeLocalWake() {
+  if (localWakeEnabled) startLocalWake();
+  return { ok: true, enabled: localWakeEnabled };
 }
 
 async function pollForeground() {
@@ -1916,6 +2022,12 @@ async function speakWithEdge(text, voiceId, rate) {
 function registerIpc() {
   ipcMain.handle('app:get-state', () => publicState());
   ipcMain.handle('foreground:get', () => lastForeground);
+  ipcMain.handle('local-wake:set', (_event, value) => setLocalWakeEnabled(value));
+  ipcMain.handle('local-wake:pause', () => {
+    stopLocalWake(true);
+    return { ok: true };
+  });
+  ipcMain.handle('local-wake:resume', () => resumeLocalWake());
   ipcMain.handle('agent:get', () => lastAgentState);
   ipcMain.handle('logs:open', () => shell.openPath(logDir()));
   ipcMain.handle('update:check', () => findNewerRelease());
@@ -2637,6 +2749,7 @@ if (!gotLock) {
 
 app.on('will-quit', () => {
   globalShortcut.unregisterAll();
+  stopLocalWake(true);
   stopForegroundWatcher();
   stopAgentWatcher();
   stopReminderScheduler();
