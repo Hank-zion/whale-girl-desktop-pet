@@ -8,6 +8,13 @@ contextBridge.exposeInMainWorld('pet', {
   notify: (payload) => ipcRenderer.invoke('notify:show', payload),
   saveSettings: (settings) => ipcRenderer.invoke('settings:save', settings),
   sendChat: (payload) => ipcRenderer.invoke('chat:send', payload),
+  sendChatStream: (payload) => ipcRenderer.invoke('chat:send-stream', payload),
+  abortChatStream: () => ipcRenderer.invoke('chat:abort-stream'),
+  onChatStream: (callback) => {
+    const handler = (_event, value) => callback(value);
+    ipcRenderer.on('chat:stream', handler);
+    return () => ipcRenderer.removeListener('chat:stream', handler);
+  },
   setAlwaysOnTop: (value) => ipcRenderer.invoke('window:set-top', value),
   setExpanded: (value) => ipcRenderer.invoke('window:set-expanded', value),
   getWindowMode: () => ipcRenderer.invoke('window:get-mode'),

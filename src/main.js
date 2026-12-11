@@ -4,7 +4,7 @@ const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
 const { SYSTEM_PROMPT } = require('./persona');
-const { MODELS, requestDeepSeek, requestDeepSeekMessage, friendlyError } = require('./deepseek');
+const { MODELS, requestDeepSeek, requestDeepSeekStream, requestDeepSeekMessage, friendlyError } = require('./deepseek');
 
 const WINDOW_WIDTH = 440;
 const WINDOW_HEIGHT = 760;
@@ -69,6 +69,8 @@ let hiddenForFullscreen = false;
 let agentStateFile = '';
 let lastAgentState = { status: 'idle', message: '' };
 let positionTimer = null;
+
+let chatStreamController = null;
 let localWakeProcess = null;
 let localWakeEnabled = false;
 let localWakeStopping = false;
@@ -2025,6 +2027,87 @@ async function speakWithEdge(text, voiceId, rate) {
   }
 }
 
+function buildChatApiMessages(payload) {
+  const settings = readSettings();
+  const memories = readMemory();
+  const externalSchedule = readExternalSchedule();
+  const sourceMessages = Array.isArray(payload) ? payload : payload?.messages;
+  const context = typeof payload?.context === 'string' ? payload.context.slice(0, 2200) : '';
+  const cleanMessages = Array.isArray(sourceMessages)
+    ? sourceMessages.filter((message) => message && ['user', 'assistant'].includes(message.role)).slice(-12)
+    : [];
+  const now = new Date().toLocaleString('zh-CN', { hour12: false });
+  const systemContent = [
+    SYSTEM_PROMPT,
+    `现在是 ${now}。`,
+    settings.contextEnabled && lastForeground.app
+      ? `用户当前前台应用：${lastForeground.app}（只知道应用名，不要编造窗口内容）。`
+      : '',
+    memories.length ? `用户让你记住的事：\n${memories.map((fact) => `- ${fact}`).join('\n')}` : '',
+    externalSchedule.ok ? externalSchedule.summary : '',
+    settings.localAgentEnabled
+      ? '你可以使用工具：web_search（搜网页）、list_files/read_file（只能读 Documents/鲸小深）、open_app（白名单应用，需要控制模式）、remember（长期记忆）、get_context（当前前台应用）、set_reminder（定时提醒）。只在需要时调用；不要编造工具结果。'
+      : '',
+    context
+  ].filter(Boolean).join('\n\n');
+  const apiMessages = [
+    { role: 'system', content: systemContent },
+    ...cleanMessages
+  ];
+  return { settings, apiMessages };
+}
+
+function filterChatMessages(apiMessages) {
+  return apiMessages
+    .filter((message) => ['system', 'user', 'assistant'].includes(message.role))
+    .map((message) => ({ role: message.role, content: message.content || '' }));
+}
+
+// Runs the local-agent tool loop. Returns either a finished text answer
+// ({ content, model, usage, tools }) or the messages to finish with
+// ({ apiMessages, tools, toolsUnsupported }).
+async function runAgentLoop(apiMessages, settings, apiKey) {
+  const trace = [];
+  for (let step = 0; step < 5; step += 1) {
+    let result;
+    try {
+      result = await requestDeepSeekMessage({
+        apiKey,
+        model: settings.model,
+        messages: apiMessages,
+        tools: AGENT_TOOLS
+      });
+    } catch (error) {
+      if (error.status === 400 && step === 0) {
+        return { toolsUnsupported: true, tools: trace, apiMessages };
+      }
+      throw error;
+    }
+    const message = result.message;
+    const toolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
+    if (!toolCalls.length) {
+      return { content: message.content || '', model: result.model, usage: result.usage, tools: trace, apiMessages };
+    }
+    apiMessages.push({ role: 'assistant', content: message.content || '', tool_calls: toolCalls });
+    for (const call of toolCalls) {
+      let args = {};
+      try {
+        args = JSON.parse(call.function?.arguments || '{}');
+      } catch {
+        args = {};
+      }
+      const output = await runAgentTool(call.function?.name, args);
+      trace.push({ name: call.function?.name, args, ok: output.ok !== false });
+      apiMessages.push({
+        role: 'tool',
+        tool_call_id: call.id,
+        content: JSON.stringify(output).slice(0, 12000)
+      });
+    }
+  }
+  return { tools: trace, apiMessages };
+}
+
 function registerIpc() {
   ipcMain.handle('app:get-state', () => publicState());
   ipcMain.handle('foreground:get', () => lastForeground);
@@ -2371,76 +2454,14 @@ function registerIpc() {
     try {
       const apiKey = getApiKey();
       if (!apiKey) return { ok: false, code: 'NO_KEY', error: '尚未配置 DeepSeek API Key。' };
-      const settings = readSettings();
-      const memories = readMemory();
-      const externalSchedule = readExternalSchedule();
-      const sourceMessages = Array.isArray(payload) ? payload : payload?.messages;
-      const context = typeof payload?.context === 'string' ? payload.context.slice(0, 2200) : '';
-      const cleanMessages = Array.isArray(sourceMessages)
-        ? sourceMessages.filter((message) => message && ['user', 'assistant'].includes(message.role)).slice(-12)
-        : [];
-      const now = new Date().toLocaleString('zh-CN', { hour12: false });
-      const systemContent = [
-        SYSTEM_PROMPT,
-        `现在是 ${now}。`,
-        settings.contextEnabled && lastForeground.app
-          ? `用户当前前台应用：${lastForeground.app}（只知道应用名，不要编造窗口内容）。`
-          : '',
-        memories.length ? `用户让你记住的事：\n${memories.map((fact) => `- ${fact}`).join('\n')}` : '',
-        externalSchedule.ok ? externalSchedule.summary : '',
-        settings.localAgentEnabled
-          ? '你可以使用工具：web_search（搜网页）、list_files/read_file（只能读 Documents/鲸小深）、open_app（白名单应用，需要控制模式）、remember（长期记忆）、get_context（当前前台应用）、set_reminder（定时提醒）。只在需要时调用；不要编造工具结果。'
-          : '',
-        context
-      ].filter(Boolean).join('\n\n');
-
-      const apiMessages = [
-        { role: 'system', content: systemContent },
-        ...cleanMessages
-      ];
+      const { settings, apiMessages } = buildChatApiMessages(payload);
 
       if (settings.localAgentEnabled) {
-        const trace = [];
-        let toolsUnsupported = false;
-        for (let step = 0; step < 5; step += 1) {
-          let result;
-          try {
-            result = await requestDeepSeekMessage({
-              apiKey,
-              model: settings.model,
-              messages: apiMessages,
-              tools: AGENT_TOOLS
-            });
-          } catch (error) {
-            if (error.status === 400 && step === 0) {
-              toolsUnsupported = true;
-              break;
-            }
-            throw error;
-          }
-          const message = result.message;
-          const toolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
-          if (!toolCalls.length) {
-            return { ok: true, content: message.content || '', model: result.model, usage: result.usage, tools: trace };
-          }
-          apiMessages.push({ role: 'assistant', content: message.content || '', tool_calls: toolCalls });
-          for (const call of toolCalls) {
-            let args = {};
-            try {
-              args = JSON.parse(call.function?.arguments || '{}');
-            } catch {
-              args = {};
-            }
-            const output = await runAgentTool(call.function?.name, args);
-            trace.push({ name: call.function?.name, args, ok: output.ok !== false });
-            apiMessages.push({
-              role: 'tool',
-              tool_call_id: call.id,
-              content: JSON.stringify(output).slice(0, 12000)
-            });
-          }
+        const loop = await runAgentLoop(apiMessages, settings, apiKey);
+        if (loop.content !== undefined) {
+          return { ok: true, content: loop.content, model: loop.model, usage: loop.usage, tools: loop.tools };
         }
-        if (toolsUnsupported) {
+        if (loop.toolsUnsupported) {
           const result = await requestDeepSeek({
             apiKey,
             model: settings.model,
@@ -2450,18 +2471,78 @@ function registerIpc() {
         }
       }
 
-      const finalMessages = apiMessages
-        .filter((message) => ['system', 'user', 'assistant'].includes(message.role))
-        .map((message) => ({ role: message.role, content: message.content || '' }));
       const result = await requestDeepSeek({
         apiKey,
         model: settings.model,
-        messages: finalMessages
+        messages: filterChatMessages(apiMessages)
       });
       return { ok: true, ...result };
     } catch (error) {
       return { ok: false, code: error.code || 'REQUEST_FAILED', error: friendlyError(error) };
     }
+  });
+
+  // Streaming chat for voice replies: tokens arrive on 'chat:stream' as
+  // { type: 'token'|'done'|'error'|'aborted' }. The tool loop (if enabled)
+  // still runs non-streaming first; only the final answer streams.
+  ipcMain.handle('chat:send-stream', async (event, payload) => {
+    try {
+      const apiKey = getApiKey();
+      if (!apiKey) return { ok: false, code: 'NO_KEY', error: '尚未配置 DeepSeek API Key。' };
+      const { settings, apiMessages } = buildChatApiMessages(payload);
+      if (chatStreamController) {
+        try { chatStreamController.abort(); } catch { /* ignore */ }
+      }
+      const controller = new AbortController();
+      chatStreamController = controller;
+      const sender = event.sender;
+      const send = (value) => {
+        try {
+          if (!sender.isDestroyed()) sender.send('chat:stream', value);
+        } catch { /* window gone */ }
+      };
+      let finalMessages;
+      if (settings.localAgentEnabled) {
+        const loop = await runAgentLoop(apiMessages, settings, apiKey);
+        if (loop.content !== undefined) {
+          send({ type: 'token', token: loop.content });
+          send({ type: 'done', model: loop.model, usage: loop.usage, tools: loop.tools });
+          return { ok: true };
+        }
+        finalMessages = filterChatMessages(loop.toolsUnsupported ? apiMessages : loop.apiMessages);
+      } else {
+        finalMessages = filterChatMessages(apiMessages);
+      }
+      try {
+        const result = await requestDeepSeekStream({
+          apiKey,
+          model: settings.model,
+          messages: finalMessages,
+          signal: controller.signal,
+          onToken: (token) => send({ type: 'token', token })
+        });
+        send({ type: 'done', model: result.model, usage: result.usage });
+      } catch (error) {
+        if (error.code === 'ABORTED') {
+          send({ type: 'aborted' });
+          return { ok: true };
+        }
+        send({ type: 'error', error: friendlyError(error), code: error.code || 'REQUEST_FAILED' });
+      } finally {
+        if (chatStreamController === controller) chatStreamController = null;
+      }
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, code: error.code || 'REQUEST_FAILED', error: friendlyError(error) };
+    }
+  });
+
+  ipcMain.handle('chat:abort-stream', () => {
+    if (chatStreamController) {
+      try { chatStreamController.abort(); } catch { /* ignore */ }
+      chatStreamController = null;
+    }
+    return { ok: true };
   });
 
   ipcMain.handle('pet:transcribe', async (_event, audioBase64) => {

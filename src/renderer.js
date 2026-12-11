@@ -224,6 +224,26 @@ let continuousVoiceActive = false;
 let continuousResumeTimer = null;
 let speechPendingCount = 0;
 
+// Streaming voice reply: sentences are synthesized and played one by one
+// while the LLM answer is still arriving. speechSessionId invalidates any
+// in-flight synthesis/playback (barge-in, close, new reply).
+let speechSessionId = 0;
+let speechQueue = [];
+let speechPumpRunning = false;
+let speechEndResolver = null;
+let chatStreamActive = false;
+let voiceReplyActive = false;
+
+// Barge-in: a lightweight mic monitor that runs while TTS is playing.
+let bargeInActive = false;
+let bargeInStream = null;
+let bargeInCtx = null;
+let bargeInSource = null;
+let bargeInProcessor = null;
+let bargeInGain = null;
+let bargeInLoudSince = 0;
+let bargeInStartedAt = 0;
+
 const MIC_SENSITIVITY_FACTOR = { high: 0.7, normal: 1, low: 1.35 };
 
 function computeHotwordThreshold() {
@@ -1721,6 +1741,12 @@ function stopAudio() {
     try { audioPlayer.pause(); } catch { /* ignore */ }
     audioPlayer = null;
   }
+  // Playback was cut short: release the speech pump if it is waiting.
+  if (speechEndResolver) {
+    const resolve = speechEndResolver;
+    speechEndResolver = null;
+    resolve();
+  }
   if (elements.petMotion) elements.petMotion.classList.remove('speaking');
   if (hotwordActive) {
     hotwordChunks = [];
@@ -1761,6 +1787,8 @@ async function openQuickTalk() {
 function closeQuickTalk(options = {}) {
   const { discardVoice = true, keepAudio = false, sync = true } = options;
   if (continuousVoiceActive) stopContinuousVoice('close');
+  cancelSpeechSession();
+  if (chatStreamActive) window.pet.abortChatStream().catch(() => {});
   if (discardVoice && isRecording) stopVoiceInput(true);
   elements.quickTalk.classList.add('is-hidden');
   elements.quickTalk.classList.remove('continuous');
@@ -1795,9 +1823,74 @@ function respondToNickname(options = {}) {
   showSpeech(reply, 3800);
   shake();
   setTimeout(() => bounce(), 420);
-  if (speakReplies || options.voice) speakReply(reply);
+  if (speakReplies || options.voice) speakReply(reply, { force: Boolean(options.voice) });
   lastInteraction = Date.now();
   return reply;
+}
+
+// Voice streaming reply: the LLM answer streams in token by token, the
+// chat bubble updates live, and each complete sentence is queued for TTS
+// as soon as it arrives instead of waiting for the whole reply.
+async function streamChatReply() {
+  cancelSpeechSession();
+  const sessionId = speechSessionId;
+  const messageEl = addMessage('assistant', '', { record: false });
+  const bubble = messageEl.querySelector('.message-bubble');
+  chatStreamActive = true;
+  voiceReplyActive = Boolean(speakReplies);
+  let fullText = '';
+  let rest = '';
+  let resolveStream;
+  const finished = new Promise((resolve) => { resolveStream = resolve; });
+  const unsubscribe = window.pet.onChatStream((event) => {
+    if (!event || typeof event !== 'object') return;
+    if (event.type === 'token') {
+      if (!fullText) setQuickStatus('');
+      fullText += event.token;
+      if (bubble) bubble.textContent = fullText;
+      const combined = rest + event.token;
+      const { sentences, rest: nextRest } = extractCompleteSentences(combined);
+      rest = nextRest;
+      for (const sentence of sentences) {
+        if (speakReplies) enqueueSpeechSentence(sentence, sessionId);
+        showSpeech(sentence, 3600);
+      }
+      scrollToLatest();
+    } else if (event.type === 'done' || event.type === 'error' || event.type === 'aborted') {
+      resolveStream(event);
+    }
+  });
+  try {
+    const started = await window.pet.sendChatStream({
+      messages: conversation.slice(-12),
+      context: buildChatContext()
+    });
+    if (!started?.ok) {
+      throw new Error(started?.error || '连接没成功。');
+    }
+    const endEvent = await finished;
+    if (endEvent.type === 'error') {
+      throw new Error(endEvent.error || '连接没成功。');
+    }
+  } catch (error) {
+    messageEl.remove();
+    voiceReplyActive = false;
+    throw error;
+  } finally {
+    unsubscribe();
+    chatStreamActive = false;
+  }
+  if (rest.trim()) {
+    if (speakReplies) enqueueSpeechSentence(rest.trim(), sessionId);
+    showSpeech(rest.trim(), 3600);
+  }
+  if (!fullText.trim()) {
+    messageEl.remove();
+    voiceReplyActive = false;
+    return '';
+  }
+  conversation.push({ role: 'assistant', content: fullText });
+  return fullText;
 }
 
 async function askFromQuick(text, options = {}) {
@@ -1913,6 +2006,11 @@ async function askFromQuick(text, options = {}) {
     if (!appState.hasApiKey) {
       await new Promise((resolve) => setTimeout(resolve, 360));
       reply = localSecretaryReply(value) || window.pet.localReply(value);
+    } else if (options.voice) {
+      reply = await streamChatReply();
+      setQuickStatus('');
+      bounce();
+      return;
     } else {
       const result = await window.pet.sendChat({
         messages: conversation.slice(-12),
@@ -2093,6 +2191,8 @@ function stopContinuousVoice(reason = 'manual') {
   clearTimeout(continuousResumeTimer);
   continuousResumeTimer = null;
   if (isRecording) stopVoiceInput(true);
+  cancelSpeechSession();
+  if (chatStreamActive) window.pet.abortChatStream().catch(() => {});
   stopAudio();
   setContinuousUi(false);
   setQuickStatus('');
@@ -2165,7 +2265,7 @@ function scheduleContinuousAfterReply(delay = 250) {
   const startedAt = performance.now();
   const wait = () => {
     if (!continuousVoiceActive) return;
-    if ((speechPendingCount > 0 || audioPlayer) && performance.now() - startedAt < 45000) {
+    if ((speechPendingCount > 0 || audioPlayer || voiceReplyActive || chatStreamActive || speechQueue.length > 0) && performance.now() - startedAt < 45000) {
       continuousResumeTimer = setTimeout(wait, 200);
       return;
     }
@@ -2198,7 +2298,12 @@ async function startVoiceInput() {
   }
   if (hotwordActive) hotwordBusy = true;
 
+  // Starting to listen interrupts any reply still playing; the speech pump
+  // sees the new session id and stops after the current sentence.
+  cancelSpeechSession();
+
   try {
+    stopBargeInMonitor();
     mediaStream = await navigator.mediaDevices.getUserMedia({
       audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true }
     });
@@ -2330,7 +2435,7 @@ async function transcribeAndAsk(audioBase64) {
   }
 }
 
-function playAudioResult(result) {
+function playAudioResult(result, callbacks = {}) {
   if (!result || !result.ok) return;
   stopAudio();
   clearIdleAction();
@@ -2353,11 +2458,13 @@ function playAudioResult(result) {
       hotwordChunks = [];
       hotwordSpeaking = false;
     }
+    if (typeof callbacks.onEnded === 'function') callbacks.onEnded();
   };
   player.play().catch(() => {
     if (audioPlayer === player) audioPlayer = null;
     if (elements.petMotion) elements.petMotion.classList.remove('speaking');
     scheduleIdleAction(2600);
+    if (typeof callbacks.onEnded === 'function') callbacks.onEnded();
   });
   return player;
 }
@@ -2381,11 +2488,23 @@ function setVoiceEnabled(value, options = {}) {
   }
 }
 
-async function speakReply(text) {
-  if (!text) return;
+// Splits streamed text into complete sentences. Anything without a
+// terminator stays in `rest` until more text arrives or the reply ends.
+function extractCompleteSentences(buffer) {
+  const sentences = [];
+  const pattern = /[^。！？；\n.!?]+(?:[。！？；\n]+|[.!?]+(?=[\s]|$))/g;
+  let match;
+  let lastIndex = 0;
+  while ((match = pattern.exec(buffer)) !== null) {
+    sentences.push(match[0].trim());
+    lastIndex = pattern.lastIndex;
+  }
+  return { sentences: sentences.filter(Boolean), rest: buffer.slice(lastIndex) };
+}
+
+async function synthesizeSpeech(text) {
   const engine = appState.voiceEngine || 'edge';
-  if (engine === 'deepseek' && !appState.hasApiKey) return;
-  speechPendingCount += 1;
+  if (engine === 'deepseek' && !appState.hasApiKey) return null;
   try {
     const result = await window.pet.speak({
       text,
@@ -2394,11 +2513,184 @@ async function speakReply(text) {
       edgeVoice: appState.edgeVoice || elements.edgeVoice.value || 'zh-CN-XiaoxiaoNeural',
       rate: appState.voiceRate || elements.voiceRate.value || '1.0'
     });
-    if (result.ok) playAudioResult(result);
+    return result && result.ok ? result : null;
   } catch {
     // 语音失败不阻塞文字回复
+    return null;
+  }
+}
+
+function enqueueSpeechText(text, sessionId) {
+  if (!text) return;
+  const { sentences, rest } = extractCompleteSentences(text);
+  for (const sentence of sentences) speechQueue.push({ text: sentence, sessionId });
+  if (rest.trim()) speechQueue.push({ text: rest.trim(), sessionId });
+  voiceReplyActive = true;
+  pumpSpeechQueue();
+}
+
+function enqueueSpeechSentence(sentence, sessionId) {
+  const value = String(sentence || '').trim();
+  if (!value) return;
+  speechQueue.push({ text: value, sessionId });
+  voiceReplyActive = true;
+  pumpSpeechQueue();
+}
+
+// Plays queued sentences in order. While one sentence plays, the next one
+// is already being synthesized, so playback rarely stalls between sentences.
+async function pumpSpeechQueue() {
+  if (speechPumpRunning) return;
+  speechPumpRunning = true;
+  try {
+    let prefetched = null;
+    while (speechQueue.length > 0 || prefetched) {
+      const item = prefetched ? prefetched.item : speechQueue.shift();
+      if (!item) break;
+      if (item.sessionId !== speechSessionId) {
+        prefetched = null;
+        continue;
+      }
+      const resultPromise = prefetched ? prefetched.promise : synthesizeSpeech(item.text);
+      prefetched = null;
+      const nextItem = speechQueue.shift();
+      if (nextItem && nextItem.sessionId === speechSessionId) {
+        prefetched = { item: nextItem, promise: synthesizeSpeech(nextItem.text) };
+      } else if (nextItem) {
+        // Dropped by a newer session; nothing to prefetch.
+      }
+      const result = await resultPromise;
+      if (item.sessionId !== speechSessionId) continue;
+      if (!result) continue;
+      speechPendingCount += 1;
+      try {
+        await new Promise((resolve) => {
+          speechEndResolver = resolve;
+          playAudioResult(result, {
+            onEnded: () => {
+              speechEndResolver = null;
+              resolve();
+            }
+          });
+          startBargeInMonitor();
+        });
+      } finally {
+        speechPendingCount = Math.max(0, speechPendingCount - 1);
+        stopBargeInMonitor();
+      }
+    }
   } finally {
-    speechPendingCount = Math.max(0, speechPendingCount - 1);
+    speechPumpRunning = false;
+    if (speechQueue.length === 0 && !audioPlayer) voiceReplyActive = false;
+  }
+}
+
+function cancelSpeechSession() {
+  speechSessionId += 1;
+  speechQueue = [];
+  stopBargeInMonitor();
+  stopAudio();
+  voiceReplyActive = false;
+  speechPendingCount = 0;
+  if (speechEndResolver) {
+    const resolve = speechEndResolver;
+    speechEndResolver = null;
+    resolve();
+  }
+}
+
+async function speakReply(text, options = {}) {
+  if (!text) return;
+  if (!speakReplies && !options.force) return;
+  cancelSpeechSession();
+  const sessionId = speechSessionId;
+  enqueueSpeechText(text, sessionId);
+}
+
+/* ---------------- 打断（barge-in） ---------------- */
+
+async function startBargeInMonitor() {
+  if (bargeInActive || isRecording || hotwordActive) return;
+  if (!navigator.mediaDevices?.getUserMedia) return;
+  try {
+    bargeInStream = await navigator.mediaDevices.getUserMedia({
+      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true }
+    });
+    bargeInCtx = new AudioContext();
+    if (bargeInCtx.state === 'suspended') await bargeInCtx.resume();
+    bargeInSource = bargeInCtx.createMediaStreamSource(bargeInStream);
+    if (typeof bargeInCtx.createScriptProcessor !== 'function') {
+      throw new Error('ScriptProcessor unavailable');
+    }
+    bargeInProcessor = bargeInCtx.createScriptProcessor(4096, 1, 1);
+    bargeInGain = bargeInCtx.createGain();
+    bargeInGain.gain.value = 0;
+    bargeInActive = true;
+    bargeInLoudSince = 0;
+    bargeInStartedAt = performance.now();
+    bargeInProcessor.onaudioprocess = (event) => {
+      if (!bargeInActive) return;
+      // Ignore the first half second: playback onset can leak into the mic.
+      if (performance.now() - bargeInStartedAt < 500) return;
+      const data = event.inputBuffer.getChannelData(0);
+      let sum = 0;
+      for (let index = 0; index < data.length; index += 4) sum += data[index] * data[index];
+      const rms = Math.sqrt(sum / Math.max(1, data.length / 4));
+      const now = performance.now();
+      // Higher than the recording threshold: the speaker itself is loud.
+      if (rms > 0.035) {
+        if (!bargeInLoudSince) {
+          bargeInLoudSince = now;
+          return;
+        }
+        if (now - bargeInLoudSince > 400) onBargeIn();
+      } else {
+        bargeInLoudSince = 0;
+      }
+    };
+    bargeInSource.connect(bargeInProcessor);
+    bargeInProcessor.connect(bargeInGain);
+    bargeInGain.connect(bargeInCtx.destination);
+  } catch {
+    stopBargeInMonitor();
+  }
+}
+
+function stopBargeInMonitor() {
+  if (bargeInProcessor) {
+    bargeInProcessor.onaudioprocess = null;
+    try { bargeInProcessor.disconnect(); } catch { /* ignore */ }
+    bargeInProcessor = null;
+  }
+  if (bargeInSource) {
+    try { bargeInSource.disconnect(); } catch { /* ignore */ }
+    bargeInSource = null;
+  }
+  if (bargeInGain) {
+    try { bargeInGain.disconnect(); } catch { /* ignore */ }
+    bargeInGain = null;
+  }
+  if (bargeInStream) {
+    bargeInStream.getTracks().forEach((track) => track.stop());
+    bargeInStream = null;
+  }
+  if (bargeInCtx) {
+    bargeInCtx.close().catch(() => {});
+    bargeInCtx = null;
+  }
+  bargeInActive = false;
+  bargeInLoudSince = 0;
+}
+
+function onBargeIn() {
+  if (!bargeInActive && !audioPlayer && !voiceReplyActive) return;
+  stopBargeInMonitor();
+  cancelSpeechSession();
+  setQuickStatus('好的，你说。');
+  if (continuousVoiceActive) {
+    scheduleContinuousListening(150);
+  } else if (!isRecording) {
+    startVoiceInput();
   }
 }
 
@@ -3775,6 +4067,11 @@ elements.quickForm.addEventListener('submit', (event) => {
 });
 
 elements.quickMic.addEventListener('click', async () => {
+  if (audioPlayer || voiceReplyActive) {
+    // She is speaking: tap to interrupt her and talk instead.
+    onBargeIn();
+    return;
+  }
   if (continuousVoiceActive) {
     stopContinuousVoice('manual');
     return;

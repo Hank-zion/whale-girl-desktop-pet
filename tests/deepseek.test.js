@@ -5,6 +5,7 @@ const {
   MODELS,
   normalizeMessages,
   requestDeepSeek,
+  requestDeepSeekStream,
   friendlyError
 } = require('../src/deepseek');
 
@@ -65,6 +66,64 @@ test('requestDeepSeek rejects missing keys and unsupported models fall back safe
     }
   });
   assert.equal(body.model, MODELS[0]);
+});
+
+test('requestDeepSeekStream concatenates SSE tokens in order', async () => {
+  const sse = [
+    'data: {"model":"deepseek-flash","choices":[{"delta":{"content":"你好"}}]}\n\n',
+    'data: {"choices":[{"delta":{"content":"，我是"}}]}\n\n',
+    'data: {"choices":[{"delta":{"content":"鲸小深。"}}],"usage":{"total_tokens":9}}\n\n',
+    'data: [DONE]\n\n'
+  ];
+  // Split one SSE line across two reads to exercise the line buffer.
+  const chunks = [
+    sse[0],
+    sse[1].slice(0, 20),
+    sse[1].slice(20) + sse[2],
+    sse[3]
+  ];
+  const stream = new ReadableStream({
+    start(controller) {
+      for (const chunk of chunks) controller.enqueue(new TextEncoder().encode(chunk));
+      controller.close();
+    }
+  });
+  let body;
+  const fetchImpl = async (_url, options) => {
+    body = JSON.parse(options.body);
+    return new Response(stream, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+  };
+  const tokens = [];
+  const result = await requestDeepSeekStream({
+    apiKey: 'test-secret-key',
+    model: 'deepseek-flash',
+    messages: [{ role: 'user', content: '你好' }],
+    onToken: (token) => tokens.push(token),
+    fetchImpl
+  });
+  assert.equal(body.stream, true);
+  assert.deepEqual(tokens, ['你好', '，我是', '鲸小深。']);
+  assert.equal(result.model, 'deepseek-flash');
+  assert.equal(result.usage.total_tokens, 9);
+});
+
+test('requestDeepSeekStream surfaces API errors and missing keys', async () => {
+  await assert.rejects(
+    requestDeepSeekStream({
+      apiKey: 'test-secret-key',
+      model: MODELS[0],
+      messages: [{ role: 'user', content: '测试' }],
+      fetchImpl: async () => new Response(JSON.stringify({ error: { message: 'invalid key' } }), {
+        status: 401,
+        headers: { 'Content-Type': 'application/json' }
+      })
+    }),
+    (error) => error.status === 401
+  );
+  await assert.rejects(
+    requestDeepSeekStream({ apiKey: '', messages: [], fetchImpl: async () => new Response('{}') }),
+    (error) => error.code === 'NO_KEY'
+  );
 });
 
 test('requestDeepSeek surfaces API errors without losing status', async () => {
