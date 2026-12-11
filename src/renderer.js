@@ -2565,13 +2565,17 @@ async function pumpSpeechQueue() {
       speechPendingCount += 1;
       try {
         await new Promise((resolve) => {
-          speechEndResolver = resolve;
-          playAudioResult(result, {
-            onEnded: () => {
-              speechEndResolver = null;
-              resolve();
-            }
-          });
+          let settled = false;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            if (speechEndResolver === finish) speechEndResolver = null;
+            resolve();
+          };
+          playAudioResult(result, { onEnded: finish });
+          // playAudioResult 开头会调用 stopAudio；必须等它结束后再挂
+          // 当前句的完成回调，否则会被立即 resolve，导致一句都没播完。
+          speechEndResolver = finish;
         });
       } finally {
         speechPendingCount = Math.max(0, speechPendingCount - 1);
