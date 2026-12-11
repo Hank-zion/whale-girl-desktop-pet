@@ -2572,7 +2572,6 @@ async function pumpSpeechQueue() {
               resolve();
             }
           });
-          startBargeInMonitor();
         });
       } finally {
         speechPendingCount = Math.max(0, speechPendingCount - 1);
