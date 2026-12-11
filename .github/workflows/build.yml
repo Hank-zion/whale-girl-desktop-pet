@@ -2,10 +2,13 @@ name: build
 
 on:
   push:
+    tags:
+      - 'v*'
   pull_request:
+  workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   windows:
@@ -16,7 +19,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
 
       - name: Install
@@ -31,9 +34,16 @@ jobs:
       - name: Package
         run: npm run dist
 
-      - name: Upload portable
+      - name: Upload portable (artifact)
         uses: actions/upload-artifact@v4
         with:
           name: whale-girl-windows-x64
           path: release/WhaleGirl-Pet-*-Windows-x64.exe
           if-no-files-found: error
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release/WhaleGirl-Pet-*-Windows-x64.exe
+          generate_release_notes: true

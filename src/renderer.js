@@ -1978,6 +1978,14 @@ function isContinuousExit(text) {
     || /^(先这样|不聊了|再见|拜拜|下次再聊|今天就到这)$/.test(value);
 }
 
+function isContinuousStart(text) {
+  const value = String(text || '').replace(/[\s，。！？!?、,.]/g, '');
+  return /^(开始|开启|进入|打开|来)?(持续|连续)(对话|聊天|通话)$/.test(value)
+    || /^(开始|开启|进入|打开)?(聊天|聊聊|陪我聊|跟我聊|我们聊|咱们聊)(吧|一会|一会儿)?$/.test(value)
+    || /^(陪我|跟我|和我|我们|咱们)(聊聊|聊天|说说话)(吧|一会|一会儿)?$/.test(value)
+    || /^一直聊(天)?$/.test(value);
+}
+
 function setContinuousUi(active) {
   elements.quickTalk.classList.toggle('continuous', active);
   elements.quickMic.classList.toggle('continuous', active);
@@ -2496,6 +2504,12 @@ function handleHotwordText(text) {
   }
   pendingWakeCommand = false;
   clearTimeout(wakeCommandTimer);
+  if (isContinuousStart(command)) {
+    openQuickTalk().then(() => beginContinuousVoice()).then(() => {
+      updateHotwordSetting('持续对话中，再喊“结束对话”或点麦克风结束。');
+    }).catch(() => {});
+    return null;
+  }
   openQuickTalk();
   return askFromQuick(command, { voice: true });
 }
@@ -2531,6 +2545,12 @@ async function processHotwordSegment(audioBase64) {
       if (command) {
         updateHotwordSetting(`上次听到：${command.slice(0, 60)}`);
         lastHotwordHeard = command.slice(0, 60);
+        if (isContinuousStart(command)) {
+          await openQuickTalk();
+          await beginContinuousVoice();
+          updateHotwordSetting('持续对话中，再喊“结束对话”或点麦克风结束。');
+          return;
+        }
         openQuickTalk();
         await askFromQuick(command, { voice: true });
       }
