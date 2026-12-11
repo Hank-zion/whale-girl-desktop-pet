@@ -1523,9 +1523,9 @@ function updateFullscreenVisibility(info) {  if (!mainWindow || mainWindow.isDes
 
 function localWakeScriptPath() {
   if (app.isPackaged) {
-    return path.join(process.resourcesPath, 'app.asar.unpacked', 'src', 'local-wake.ps1');
+    return path.join(process.resourcesPath, 'app.asar.unpacked', 'src', 'local-wake.exe');
   }
-  return path.join(__dirname, 'local-wake.ps1');
+  return path.join(__dirname, 'local-wake.exe');
 }
 
 function handleLocalWakeLine(line) {
@@ -1556,21 +1556,14 @@ function startLocalWake() {
   if (!localWakeEnabled || localWakeProcess) return;
   const script = localWakeScriptPath();
   if (!fs.existsSync(script)) {
-    writeLog('error', 'local wake script missing', script);
+    writeLog('error', 'local wake helper missing', script);
     return;
   }
   clearTimeout(localWakeRestartTimer);
   localWakeRestartTimer = null;
   localWakeStopping = false;
   try {
-    const child = spawn('powershell.exe', [
-      '-NoProfile',
-      '-NonInteractive',
-      '-ExecutionPolicy',
-      'Bypass',
-      '-File',
-      script
-    ], {
+    const child = spawn(script, [], {
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe']
     });
