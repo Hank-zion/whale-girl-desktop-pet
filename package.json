@@ -1,6 +1,6 @@
 {
   "name": "whale-girl-desktop-pet",
-  "version": "1.4.40",
+  "version": "1.4.41",
   "description": "原创鲸鱼娘 DeepSeek Windows 桌面宠物",
   "main": "src/main.js",
   "author": "Whale Pet Studio",
@@ -30,6 +30,7 @@
     "files": [
       "src/**/*",
       "assets/anim-v0.1/*.webm",
+      "assets/anim-v0.1/*.mp4",
       "assets/whale-girl-transparent.png",
       "assets/whale-girl.png",
       "package.json"

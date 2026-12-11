@@ -27,6 +27,10 @@ const elements = {
   tryDerived: byId('tryDerived'),
   trySpray: byId('trySpray'),
   trySleep: byId('trySleep'),
+  tryWalk: byId('tryWalk'),
+  walkScene: byId('walkScene'),
+  walkSceneVideo: byId('walkSceneVideo'),
+  closeWalkScene: byId('closeWalkScene'),
   particleLayer: byId('particleLayer'),
   toggleTop: byId('toggleTop'),
   modeBadge: byId('modeBadge'),
@@ -169,6 +173,7 @@ let emoteTimer = null;
 let lastIdleAction = '';
 let previewAnimation = '';
 let previewTimer = null;
+let walkSceneTimer = null;
 let clipboardDraft = '';
 let memoryFacts = [];
 let agentStatusState = null;
@@ -733,6 +738,46 @@ function checkProactive() {
   const label = APP_LABELS[lastForegroundApp] || lastForegroundApp;
   showEmote('~');
   showSpeech(`你在 ${label} 里连续 50 分钟了，起来伸个懒腰吧。`, 7000);
+  playSprayAction();
+}
+
+const WATER_RE = /(喝水|饮水|补水|一杯水|水杯|水\s*\d*\s*(?:ml|毫升))/i;
+const WALK_RE = /(散步|走走|走两步|活动一下|休息一下)/i;
+
+function playSprayAction() {
+  if (sleeping || dragging || previewAnimation === 'spray') return;
+  playIdleAction('spray');
+}
+
+function isWalkCommand(text) {
+  const value = String(text || '').replace(/[\s，。！？!?、,.]/g, '');
+  return /^(去|起来|带我|我们|咱们)?(散步|走走|走两步|活动一下|休息一下|出去走走)$/.test(value);
+}
+
+function showWalkScene(reason = 'manual') {
+  if (!elements.walkScene) return;
+  clearTimeout(walkSceneTimer);
+  elements.walkScene.classList.remove('is-hidden');
+  const video = elements.walkSceneVideo;
+  if (video) {
+    try { video.currentTime = 0; } catch { /* ignore */ }
+    video.play().catch(() => {});
+  }
+  if (sleeping) wakeUp(true);
+  if (reason !== 'schedule') {
+    showSpeech('起来走两步，活动一下。', 3200);
+  }
+  walkSceneTimer = setTimeout(hideWalkScene, 12000);
+}
+
+function hideWalkScene() {
+  clearTimeout(walkSceneTimer);
+  walkSceneTimer = null;
+  if (!elements.walkScene) return;
+  elements.walkScene.classList.add('is-hidden');
+  if (elements.walkSceneVideo) {
+    try { elements.walkSceneVideo.pause(); } catch { /* ignore */ }
+  }
 }
 
 const AGENT_LABELS = { thinking: '思考中', working: '干活中', attention: '待确认', error: '出错了' };
@@ -1569,6 +1614,11 @@ async function sendCurrentMessage() {
   elements.chatInput.value = '';
   elements.chatInput.style.height = 'auto';
   addMessage('user', text);
+  if (isWalkCommand(text)) {
+    addMessage('assistant', '好，起来走两步。');
+    showWalkScene('voice');
+    return;
+  }
   const action = parseLocalAction(text);
   if (action) {
     await handleActionCommand(action, 'chat');
@@ -1754,6 +1804,16 @@ function respondToNickname(options = {}) {
 async function askFromQuick(text, options = {}) {
   const value = String(text || '').trim();
   if (!value || quickBusy || busy) return;
+  if (isWalkCommand(value)) {
+    if (isRecording) stopVoiceInput(true);
+    elements.quickInput.value = '';
+    addMessage('user', value);
+    addMessage('assistant', '好，起来走两步。');
+    setQuickStatus('起来走两步。');
+    if (continuousVoiceActive) stopContinuousVoice('manual');
+    showWalkScene('voice');
+    return;
+  }
   const earlyAction = parseLocalAction(value);
   if (earlyAction) {
     if (isRecording) stopVoiceInput(true);
@@ -2806,6 +2866,7 @@ function endFocus(stopped = true) {
   setMode('rest');
   if (!stopped) notifyDesktop('专注结束', '起来活动一下，喝口水。');
   showSpeech(stopped ? '好，先到这里。' : line('focusEnd'), 4800);
+  if (!stopped) playSprayAction();
   lastInteraction = Date.now();
 }
 
@@ -4085,6 +4146,13 @@ elements.trySleep.addEventListener('click', () => {
   goToSleep();
 });
 
+elements.tryWalk.addEventListener('click', () => {
+  closeDesk();
+  showWalkScene('manual');
+});
+
+elements.closeWalkScene.addEventListener('click', hideWalkScene);
+
 
 document.addEventListener('keydown', (event) => {
   if (event.key !== 'Escape') return;
@@ -4309,6 +4377,7 @@ async function initialize() {
     playReminderChime();
     showEmote('⏰');
     showSpeech(text, 8000);
+    if (WATER_RE.test(text)) playSprayAction();
     elements.petCharacter.classList.add('excited');
     setTimeout(() => elements.petCharacter.classList.remove('excited'), 700);
     if (speakReplies) speakReply(text);
@@ -4327,6 +4396,8 @@ async function initialize() {
     window.pet.ackScheduleReminder(reminder.id).catch(() => {});
     elements.petCharacter.classList.add('excited');
     setTimeout(() => elements.petCharacter.classList.remove('excited'), 700);
+    if (WATER_RE.test(`${title} ${note}`)) playSprayAction();
+    if (WALK_RE.test(`${title} ${note}`)) showWalkScene('schedule');
     if (speakReplies) speakReply(text);
   });
   window.pet.onAgentTask((task) => {
