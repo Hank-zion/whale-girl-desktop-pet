@@ -2708,9 +2708,10 @@ body.quick-open .speech-stack {
 .walk-scene {
   position: absolute;
   z-index: 70;
-  top: 70px;
+  bottom: 36px;
   left: 50%;
-  width: 300px;
+  width: 258px;
+  height: 387px;
   transform: translateX(-50%);
   overflow: hidden;
   border: 1px solid rgba(150, 226, 255, 0.35);
@@ -2726,7 +2727,7 @@ body.quick-open .speech-stack {
 .walk-scene video {
   display: block;
   width: 100%;
-  height: 380px;
+  height: 100%;
   object-fit: cover;
 }
 
