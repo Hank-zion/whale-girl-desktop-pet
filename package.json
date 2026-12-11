@@ -68,6 +68,6 @@
     "tar": "^7.5.2"
   },
   "optionalDependencies": {
-    "active-win": "^8.2.1"
+    "active-win": "^9.0.0"
   }
 }
