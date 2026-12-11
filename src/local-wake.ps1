@@ -35,10 +35,26 @@ try {
         exit 0
     }
 
+    $script:wakeStopping = $false
+
     $engine.add_SpeechDetected({
         param($sender, $eventArgs)
         [Console]::Out.WriteLine('DETECTED')
         [Console]::Out.Flush()
+    })
+
+    $engine.add_RecognizeCompleted({
+        param($sender, $eventArgs)
+        [Console]::Out.WriteLine('COMPLETED:' + $eventArgs.Error)
+        [Console]::Out.Flush()
+        if (-not $script:wakeStopping) {
+            try {
+                $sender.RecognizeAsync([System.Speech.Recognition.RecognizeMode]::Multiple)
+            } catch {
+                [Console]::Out.WriteLine('RESTART_ERR:' + $_.Exception.Message)
+                [Console]::Out.Flush()
+            }
+        }
     })
 
     $engine.add_SpeechRecognitionRejected({
@@ -58,6 +74,7 @@ try {
         $confidence = [double]$eventArgs.Result.Confidence
         $isWake = $eventArgs.Result.Grammar.Name -eq 'WakeWord' -or $text -match '鲸小深|小深|大肥鱼|大肥魚|鲸小鲸|小鲸|鲸深'
         if ($isWake -and $confidence -ge 0.15) {
+            $script:wakeStopping = $true
             [Console]::Out.WriteLine('WAKE:' + $text)
             [Console]::Out.Flush()
             try { $sender.RecognizeAsyncStop() } catch { }

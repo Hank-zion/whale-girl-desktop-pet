@@ -1547,6 +1547,8 @@ function handleLocalWakeLine(line) {
     writeLog('error', 'local wake error', value.slice(4, 300));
   } else if (value === 'DICTATION_UNAVAILABLE') {
     writeLog('warn', 'local wake dictation unavailable');
+  } else {
+    writeLog('info', 'local wake output', value.slice(0, 160));
   }
 }
 

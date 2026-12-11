@@ -4305,16 +4305,26 @@ async function initialize() {
 
   window.pet.onToggleHotword(() => toggleHotword());
   window.pet.onLocalWake(async () => {
+    console.log('[local-wake] renderer received wake event');
+    playReminderChime();
     if (busy || quickBusy) {
       setTimeout(() => {
         if (!continuousVoiceActive) window.pet.resumeLocalWake().catch(() => {});
       }, 1800);
       return;
     }
-    await openQuickTalk();
-    await beginContinuousVoice();
-    if (!continuousVoiceActive) {
-      window.pet.resumeLocalWake().catch(() => {});
+    try {
+      await openQuickTalk();
+      showSpeech('我在，开始听你说。', 2600);
+      await beginContinuousVoice();
+      console.log(`[local-wake] continuous active=${continuousVoiceActive}`);
+    } catch (error) {
+      console.log(`[local-wake] start failed: ${error?.message || error}`);
+      showSpeech('本地唤醒收到，但麦克风没启动。', 3600);
+    } finally {
+      if (!continuousVoiceActive) {
+        window.pet.resumeLocalWake().catch(() => {});
+      }
     }
   });
   document.addEventListener('visibilitychange', () => {
