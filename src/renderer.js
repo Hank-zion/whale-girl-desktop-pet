@@ -767,7 +767,7 @@ function showWalkScene(reason = 'manual') {
   if (reason !== 'schedule') {
     showSpeech('起来走两步，活动一下。', 3200);
   }
-  walkSceneTimer = setTimeout(hideWalkScene, 12000);
+  walkSceneTimer = setTimeout(hideWalkScene, 10000);
 }
 
 function hideWalkScene() {

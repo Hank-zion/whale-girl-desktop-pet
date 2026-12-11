@@ -2710,8 +2710,8 @@ body.quick-open .speech-stack {
   z-index: 70;
   bottom: 36px;
   left: 50%;
-  width: 258px;
-  height: 387px;
+  width: 194px;
+  height: 290px;
   transform: translateX(-50%);
   overflow: hidden;
   border: 1px solid rgba(150, 226, 255, 0.35);
