@@ -2743,17 +2743,3 @@ body.quick-open .speech-stack {
   background: linear-gradient(transparent, rgba(0, 20, 35, 0.78));
 }
 
-.walk-scene-close {
-  position: absolute;
-  top: 8px;
-  right: 8px;
-  width: 24px;
-  height: 24px;
-  border: 1px solid rgba(255, 255, 255, 0.28);
-  border-radius: 999px;
-  background: rgba(0, 20, 35, 0.55);
-  color: #f4fcff;
-  font-size: 16px;
-  line-height: 1;
-  cursor: pointer;
-}

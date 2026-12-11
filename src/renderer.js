@@ -30,7 +30,6 @@ const elements = {
   tryWalk: byId('tryWalk'),
   walkScene: byId('walkScene'),
   walkSceneVideo: byId('walkSceneVideo'),
-  closeWalkScene: byId('closeWalkScene'),
   particleLayer: byId('particleLayer'),
   toggleTop: byId('toggleTop'),
   modeBadge: byId('modeBadge'),
@@ -4150,8 +4149,6 @@ elements.tryWalk.addEventListener('click', () => {
   closeDesk();
   showWalkScene('manual');
 });
-
-elements.closeWalkScene.addEventListener('click', hideWalkScene);
 
 
 document.addEventListener('keydown', (event) => {
