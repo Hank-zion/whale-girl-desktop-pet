@@ -37,7 +37,7 @@
 ## 快速开始
 
 ```bash
-git clone <your-repo-url>
+git clone https://github.com/Hank-zion/whale-girl-desktop-pet.git
 cd whale-girl-desktop-pet
 npm install
 npm run dev
@@ -86,6 +86,18 @@ Ctrl + Alt + V
 3. 识别并回复
 4. 等她说完再自动继续听
 5. 再点一次麦克风结束
+
+也可以语音唤醒：
+
+- “鲸小深，持续对话”
+- “小深，我们聊聊”
+- “鲸小深，开始聊天”
+- “鲸小深，陪我聊聊”
+- “鲸小深，一直聊”
+
+也可以先喊“鲸小深”，等她说“我在”，再说“持续对话”。
+
+语音唤醒需要“待命听鲸小深”处于开启状态。进入持续对话后，热词待命会自动暂停，避免抢麦克风。
 
 也可以说：
 
