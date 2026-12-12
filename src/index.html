@@ -195,6 +195,12 @@
         </div>
         <label class="voice-check"><input id="autoMemoryEnabled" type="checkbox"> 聊天自动记事</label>
         <p class="field-help">随口提到的长期事实会批量提取成记忆（攒几句或闲置两分钟发一次小请求，每天最多 30 次）；敏感信息不会自动记，记错了在下面删掉就行。</p>
+        <label class="voice-check"><input id="reflectionEnabled" type="checkbox"> 每日反思整理</label>
+        <p class="field-help">每天一次，她会把记忆碎片整合成更高层的“认识”（图里最亮的那种神经元），连回来源记忆。认识删掉后不会再生成。</p>
+        <div class="field-label-row">
+          <span class="field-label">记忆整理</span>
+          <button id="reflectNow" class="text-button" type="button">现在整理一次</button>
+        </div>
         <p id="memoryStats" class="field-help">—</p>
         <div id="memoryGraphWrap" class="memory-graph-wrap">
           <div class="memory-graph-toolbar">

@@ -25,6 +25,9 @@ const DECAY_TAU_DAYS = {
   preference: 180,
   routine: 150,
   fact: 120,
+  // Insights are hypotheses formed by reflection, not facts: they fade
+  // faster and must be re-earned by later reflections or recall.
+  insight: 90,
   episode: 45
 };
 
@@ -122,7 +125,12 @@ function createBrain() {
       extractionCallsToday: 0,
       extractionCallsTotal: 0,
       autoAddedTotal: 0,
-      lastExtractionAt: 0
+      lastExtractionAt: 0,
+      lastReflectionAt: 0,
+      reflectionCallsTotal: 0,
+      insightsTotal: 0,
+      // Insights the user deleted: reflection must not re-form them.
+      insightBlacklist: []
     }
   };
 }
@@ -135,7 +143,13 @@ function normalizeMeta(raw) {
     extractionCallsToday: Math.max(0, Math.floor(Number(raw.extractionCallsToday) || 0)),
     extractionCallsTotal: Math.max(0, Math.floor(Number(raw.extractionCallsTotal) || 0)),
     autoAddedTotal: Math.max(0, Math.floor(Number(raw.autoAddedTotal) || 0)),
-    lastExtractionAt: Number(raw.lastExtractionAt) || 0
+    lastExtractionAt: Number(raw.lastExtractionAt) || 0,
+    lastReflectionAt: Number(raw.lastReflectionAt) || 0,
+    reflectionCallsTotal: Math.max(0, Math.floor(Number(raw.reflectionCallsTotal) || 0)),
+    insightsTotal: Math.max(0, Math.floor(Number(raw.insightsTotal) || 0)),
+    insightBlacklist: Array.isArray(raw.insightBlacklist)
+      ? raw.insightBlacklist.filter((item) => typeof item === 'string').slice(-50)
+      : []
   };
 }
 
@@ -148,7 +162,7 @@ function normalizeNeuron(raw, now) {
     id: typeof raw?.id === 'string' && raw.id ? raw.id : makeId(now),
     text,
     kind,
-    source: ['manual', 'auto', 'tool'].includes(raw?.source) ? raw.source : 'manual',
+    source: ['manual', 'auto', 'tool', 'reflection'].includes(raw?.source) ? raw.source : 'manual',
     importance: clamp(Number(raw?.importance) || guessed.importance, 0.1, 1),
     strength: clamp(Number(raw?.strength) || 0.65, 0.03, 1),
     keywords: Array.isArray(raw?.keywords) && raw.keywords.length
@@ -350,12 +364,12 @@ function addMemory(brain, rawText, options = {}) {
 
   const classified = classify(text);
   const kind = DECAY_TAU_DAYS[options.kind] ? options.kind : classified.kind;
-  const importance = kind === 'core' ? 0.95 : classified.importance;
+  const importance = Number(options.importance) || (kind === 'core' ? 0.95 : kind === 'insight' ? 0.8 : classified.importance);
   const neuron = {
     id: makeId(now),
     text,
     kind,
-    source: ['manual', 'auto', 'tool'].includes(options.source) ? options.source : 'manual',
+    source: ['manual', 'auto', 'tool', 'reflection'].includes(options.source) ? options.source : 'manual',
     importance,
     strength: clamp(
       Number(options.strength) || (kind === 'core' ? 0.9 : 0.72),
@@ -397,6 +411,9 @@ function removeNeuron(brain, idOrText) {
   brain.synapses = brain.synapses.filter(
     (synapse) => synapse.a !== removed.id && synapse.b !== removed.id
   );
+  if (removed.kind === 'insight' && brain.meta) {
+    brain.meta.insightBlacklist = [...(brain.meta.insightBlacklist || []), removed.text].slice(-50);
+  }
   return true;
 }
 
@@ -468,6 +485,7 @@ function recall(brain, query, options = {}) {
         : 365;
       const recencyBoost = 1 + 0.15 * Math.exp(-recencyDays / 14);
       const score = value * (0.55 + 0.45 * neuron.strength) * recencyBoost
+        * (neuron.kind === 'insight' ? 1.15 : 1)
         + neuron.importance * 0.03;
       return { neuron, activation: value, score };
     })
@@ -561,6 +579,9 @@ function publicState(brain) {
       synapses: brain.synapses.length,
       maxNeurons: MAX_NEURONS,
       autoNeurons: brain.neurons.filter((neuron) => neuron.source === 'auto').length,
+      insightNeurons: brain.neurons.filter((neuron) => neuron.kind === 'insight').length,
+      lastReflectionAt: brain.meta?.lastReflectionAt || 0,
+      reflectionCallsTotal: brain.meta?.reflectionCallsTotal || 0,
       extractionCallsToday: brain.meta?.extractionCallsToday || 0,
       extractionCallsTotal: brain.meta?.extractionCallsTotal || 0,
       autoAddedTotal: brain.meta?.autoAddedTotal || 0,
@@ -581,7 +602,14 @@ function serializeBrain(brain) {
   };
 }
 
+function linkNeurons(brain, a, b, weight, now = Date.now()) {
+  const synapse = setSynapse(brain, a, b, weight, now);
+  pruneSynapses(brain);
+  return synapse;
+}
+
 module.exports = {
+  linkNeurons,
   MAX_NEURONS,
   createBrain,
   normalizeBrain,

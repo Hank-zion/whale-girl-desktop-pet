@@ -11,7 +11,7 @@
 ## 功能
 
 - **桌面常驻**：透明窗口、置顶、拖动、托盘、全屏自动隐藏
-- **文字聊天**：接入 DeepSeek，支持上下文、长期记忆、本地待办
+- **文字聊天**：接入 DeepSeek，支持上下文、神经元记忆（相关记忆联想唤醒、常用变牢、久不用变淡；聊天自动记事，批量提取、每天限次、可关）、本地待办
 - **语音**：
   - 快捷键单次语音输入
   - 热词待命：“鲸小深”/“小深”
@@ -136,6 +136,19 @@ Ctrl + Alt + V
 - 本地识别期间会占用少量 CPU
 - 识别不到时仍可点麦克风或按 `Ctrl + Alt + V`
 
+容错：SAPI 经常把“鲸小深”听成“鲸小生 / 金小深”这类同音词，
+`local-wake.cs` 会把同音词也放进语法、并检查识别结果的全部备选
+（`Alternates`）；被拒识的结果里如果出现本词或三字以上同音词，
+也会直接唤醒。日志里的 `REJECT:` 行会同时打出备选结果，
+`WAKE:` 行带 `(homophone)` / `(rejected)` 标记说明是哪条路唤醒的。
+
+重新编译 `local-wake.exe`（改动 `local-wake.cs` 后需要这一步，
+在 Visual Studio 的开发者命令提示符里执行）：
+
+```bat
+csc /target:exe /reference:System.Speech.dll /out:src\local-wake.exe src\local-wake.cs
+```
+
 ## 应用扫描
 
 设置 → 自定义应用：
@@ -179,7 +192,7 @@ Desktop\日程表\data.json
 
 - `settings.json`：设置和加密后的 API Key
 - `life.json`：亲密度、待办、偏好
-- `memory.json`：长期记忆
+- `memory.json`：神经元记忆（记忆节点 + 突触连接；旧版扁平格式会自动迁移，并保留 `facts` 镜像兼容旧版）
 - `reminders.json`：提醒
 - `apps.json`：本机应用列表
 - `logs/`：运行日志

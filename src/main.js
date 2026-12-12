@@ -6,6 +6,7 @@ const crypto = require('crypto');
 const { SYSTEM_PROMPT } = require('./persona');
 const neuronMemory = require('./neuron-memory');
 const memoryExtractor = require('./memory-extractor');
+const reflection = require('./reflection');
 const { MODELS, requestDeepSeek, requestDeepSeekStream, requestDeepSeekMessage, friendlyError } = require('./deepseek');
 
 const WINDOW_WIDTH = 440;
@@ -432,6 +433,58 @@ async function flushExtractionQueue() {
       if (typeof extractionTimer.unref === 'function') extractionTimer.unref();
     }
   }
+}
+
+// Reflection / consolidation: once a day (or after several new
+// memories), one small deepseek-flash request turns memory fragments
+// into insights stored back into the graph. Silent, capped by the
+// shouldReflect gate, and never blocks chat.
+let reflectionRunning = false;
+
+async function runReflection(options = {}) {
+  if (reflectionRunning) return { ok: false, error: '正在整理中。' };
+  if (!options.force && !readSettings().reflectionEnabled) {
+    return { ok: false, error: '反思整理已关闭。' };
+  }
+  const apiKey = getApiKey();
+  if (!apiKey) return { ok: false, error: '还没有连接 DeepSeek，无法整理记忆。' };
+  const brain = readBrain();
+  if (!reflection.shouldReflect(brain, Date.now(), { force: Boolean(options.force) })) {
+    return { ok: false, error: `记忆还太少（至少 ${reflection.MIN_MEMORIES_TO_REFLECT} 条）或刚整理过。` };
+  }
+  reflectionRunning = true;
+  brain.meta.reflectionCallsTotal = (brain.meta.reflectionCallsTotal || 0) + 1;
+  try {
+    const slice = reflection.selectReflectionSlice(brain);
+    const result = await requestDeepSeek({
+      apiKey,
+      model: 'deepseek-flash',
+      messages: reflection.buildReflectionMessages(slice),
+      timeoutMs: 45000
+    });
+    const insights = reflection.parseReflection(result.content, slice);
+    const added = reflection.applyReflection(brain, insights);
+    writeBrain(brain);
+    writeLog('memory', `reflection memories=${slice.memories.length} insights=${insights.length} added=${added}`);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('ui:memory-updated', neuronMemory.publicState(brain));
+    }
+    return { ok: true, added, ...neuronMemory.publicState(brain) };
+  } catch (error) {
+    try { writeBrain(brain); } catch { /* ignore */ }
+    writeLog('memory', `reflection failed: ${friendlyError(error)}`);
+    return { ok: false, error: friendlyError(error) };
+  } finally {
+    reflectionRunning = false;
+  }
+}
+
+function startReflectionScheduler() {
+  const check = () => { runReflection().catch(() => {}); };
+  const first = setTimeout(check, 90 * 1000);
+  if (typeof first.unref === 'function') first.unref();
+  const timer = setInterval(check, 6 * 60 * 60 * 1000);
+  if (typeof timer.unref === 'function') timer.unref();
 }
 
 const AGENT_TOOLS = [
@@ -1382,6 +1435,7 @@ function readSettings() {
       contextEnabled: data.contextEnabled !== false,
       localAgentEnabled: data.localAgentEnabled !== false,
       autoMemoryEnabled: data.autoMemoryEnabled !== false,
+      reflectionEnabled: data.reflectionEnabled !== false,
       autoHideFullscreen: data.autoHideFullscreen !== false
     };
   } catch {
@@ -1395,6 +1449,7 @@ function readSettings() {
       contextEnabled: true,
       localAgentEnabled: true,
       autoMemoryEnabled: true,
+      reflectionEnabled: true,
       autoHideFullscreen: true
     };
   }
@@ -1443,6 +1498,7 @@ function publicState() {
     contextEnabled: settings.contextEnabled,
     localAgentEnabled: settings.localAgentEnabled,
     autoMemoryEnabled: settings.autoMemoryEnabled,
+    reflectionEnabled: settings.reflectionEnabled,
     autoHideFullscreen: settings.autoHideFullscreen,
     edgeVoices: EDGE_VOICES.map((voice) => ({ ...voice })),
     customApps: customAppsPublic(),
@@ -2304,6 +2360,7 @@ function registerIpc() {
     writeBrain(brain);
     return { ok: true, ...neuronMemory.publicState(brain) };
   });
+  ipcMain.handle('memory:reflect-now', () => runReflection({ force: true }));
   ipcMain.handle('memory:clear', () => {
     const brain = neuronMemory.createBrain();
     writeBrain(brain);
@@ -2594,6 +2651,9 @@ function registerIpc() {
     const autoMemoryEnabled = typeof payload.autoMemoryEnabled === 'boolean'
       ? payload.autoMemoryEnabled
       : current.autoMemoryEnabled;
+    const reflectionEnabled = typeof payload.reflectionEnabled === 'boolean'
+      ? payload.reflectionEnabled
+      : current.reflectionEnabled;
     const autoHideFullscreen = typeof payload.autoHideFullscreen === 'boolean'
       ? payload.autoHideFullscreen
       : current.autoHideFullscreen;
@@ -2612,7 +2672,7 @@ function registerIpc() {
       encryptedApiKey = safeStorage.encryptString(apiKey).toString('base64');
     }
 
-    writeSettings({ model, encryptedApiKey, voiceId, voiceEngine, edgeVoice, voiceRate, contextEnabled, localAgentEnabled, autoMemoryEnabled, autoHideFullscreen });
+    writeSettings({ model, encryptedApiKey, voiceId, voiceEngine, edgeVoice, voiceRate, contextEnabled, localAgentEnabled, autoMemoryEnabled, reflectionEnabled, autoHideFullscreen });
     return { ok: true, state: publicState() };
   });
 
@@ -2941,6 +3001,7 @@ if (!gotLock) {
     startReminderScheduler();
     startAgentTaskRunner();
     startScheduleBridge();
+    startReflectionScheduler();
     setTimeout(() => {
       scanCustomApps().then((result) => {
         if (result.added && mainWindow && !mainWindow.isDestroyed()) {

@@ -99,6 +99,8 @@ const elements = {
   memoryLegend: byId('memoryLegend'),
   memoryDetail: byId('memoryDetail'),
   autoMemoryEnabled: byId('autoMemoryEnabled'),
+  reflectionEnabled: byId('reflectionEnabled'),
+  reflectNow: byId('reflectNow'),
   memoryInput: byId('memoryInput'),
   addMemory: byId('addMemory'),
   clearMemory: byId('clearMemory'),
@@ -120,7 +122,7 @@ const persona = window.pet.getPersona();
 const SECRETARY = persona.secretary || {};
 const conversation = [];
 let agentTasks = [];
-let appState = { alwaysOnTop: true, hasApiKey: false, model: 'deepseek-flash', voiceId: 'stella', voiceEngine: 'edge', edgeVoice: 'zh-CN-XiaoxiaoNeural', voiceRate: '1.0', contextEnabled: true, localAgentEnabled: true, autoMemoryEnabled: true, autoHideFullscreen: true, foreground: { app: '', title: '' }, edgeVoices: [], customApps: [], models: [], voices: [] };
+let appState = { alwaysOnTop: true, hasApiKey: false, model: 'deepseek-flash', voiceId: 'stella', voiceEngine: 'edge', edgeVoice: 'zh-CN-XiaoxiaoNeural', voiceRate: '1.0', contextEnabled: true, localAgentEnabled: true, autoMemoryEnabled: true, reflectionEnabled: true, autoHideFullscreen: true, foreground: { app: '', title: '' }, edgeVoices: [], customApps: [], models: [], voices: [] };
 let busy = false;
 let typingElement = null;
 let speechTimer = null;
@@ -587,7 +589,8 @@ const MEMORY_KIND_LABELS = {
   routine: '作息',
   preference: '喜好',
   episode: '经历',
-  fact: '事实'
+  fact: '事实',
+  insight: '认识'
 };
 
 // 低饱和珍珠色系：高级感来自克制，类别只做淡淡的色温区分
@@ -597,7 +600,8 @@ const MEMORY_KIND_COLORS = {
   routine: '#9db8a6',
   preference: '#93a9c4',
   episode: '#a79fc0',
-  fact: '#a8bcc4'
+  fact: '#a8bcc4',
+  insight: '#f0e6cc'
 };
 
 /* 神经元记忆 3D 可视化：手写透视投影 + 力导向布局，无第三方库
@@ -1083,7 +1087,7 @@ function updateMemoryDetail() {
   const title = document.createElement('div');
   title.textContent = node.text;
   const meta = document.createElement('small');
-  meta.textContent = `${MEMORY_KIND_LABELS[node.kind] || '事实'} · ${node.source === 'auto' ? '自动记' : '手动记'} · 强度 ${Math.round(node.strength * 100)}% · ${node.neighbors.size} 条突触`;
+  meta.textContent = `${MEMORY_KIND_LABELS[node.kind] || '事实'} · ${node.source === 'auto' ? '自动记' : node.source === 'reflection' ? '反思整理' : '手动记'} · 强度 ${Math.round(node.strength * 100)}% · ${node.neighbors.size} 条突触`;
   main.append(title, meta);
   const remove = document.createElement('button');
   remove.type = 'button';
@@ -1226,7 +1230,7 @@ function renderMemory() {
   const stats = memoryState.stats || { neurons: neurons.length, synapses: 0 };
   if (elements.memoryStats) {
     elements.memoryStats.textContent = neurons.length
-      ? `${stats.neurons} 个神经元 · ${stats.synapses} 条突触 · 自动记 ${stats.autoNeurons || 0} 条 · 今日提取 ${stats.extractionCallsToday || 0}/30 次`
+      ? `${stats.neurons} 个神经元 · ${stats.synapses} 条突触 · 认识 ${stats.insightNeurons || 0} 条 · 自动记 ${stats.autoNeurons || 0} 条 · 今日提取 ${stats.extractionCallsToday || 0}/30 次`
       : '还没有记忆。可以说“记住：……”、在这里添加，或开启聊天自动记事。';
   }
   bindMemoryGraph();
@@ -1242,7 +1246,7 @@ function renderMemory() {
     text.title = neuron.text;
     const meta = document.createElement('small');
     meta.className = 'memory-meta';
-    meta.textContent = `${MEMORY_KIND_LABELS[neuron.kind] || '事实'} · ${neuron.source === 'auto' ? '自动记' : '手动记'} · 强度 ${Math.round(neuron.strength * 100)}% · ${neuron.connections} 条突触`;
+    meta.textContent = `${MEMORY_KIND_LABELS[neuron.kind] || '事实'} · ${neuron.source === 'auto' ? '自动记' : neuron.source === 'reflection' ? '反思整理' : '手动记'} · 强度 ${Math.round(neuron.strength * 100)}% · ${neuron.connections} 条突触`;
     const bar = document.createElement('div');
     bar.className = 'memory-strength';
     const fill = document.createElement('i');
@@ -1551,6 +1555,7 @@ function updateState(nextState) {
   elements.toggleVoice.classList.toggle('active', speakReplies);
   elements.contextEnabled.checked = appState.contextEnabled !== false;
   if (elements.autoMemoryEnabled) elements.autoMemoryEnabled.checked = appState.autoMemoryEnabled !== false;
+  if (elements.reflectionEnabled) elements.reflectionEnabled.checked = appState.reflectionEnabled !== false;
   updateForegroundUI();
   populateVoiceOptions();
   renderCustomApps();
@@ -1737,6 +1742,7 @@ async function showSettings(from = 'pet') {
   elements.autoHideFullscreen.checked = appState.autoHideFullscreen !== false;
   elements.localAgentEnabled.checked = appState.localAgentEnabled !== false;
   if (elements.autoMemoryEnabled) elements.autoMemoryEnabled.checked = appState.autoMemoryEnabled !== false;
+  if (elements.reflectionEnabled) elements.reflectionEnabled.checked = appState.reflectionEnabled !== false;
   updateForegroundUI();
   renderCustomApps();
   renderMemory();
@@ -4743,6 +4749,7 @@ elements.saveSettings.addEventListener('click', async () => {
     contextEnabled: elements.contextEnabled.checked,
     localAgentEnabled: elements.localAgentEnabled.checked,
     autoMemoryEnabled: elements.autoMemoryEnabled ? elements.autoMemoryEnabled.checked : appState.autoMemoryEnabled !== false,
+    reflectionEnabled: elements.reflectionEnabled ? elements.reflectionEnabled.checked : appState.reflectionEnabled !== false,
     autoHideFullscreen: elements.autoHideFullscreen.checked
   });
   elements.saveSettings.disabled = false;
@@ -5123,6 +5130,59 @@ if (elements.autoMemoryEnabled) {
       elements.autoMemoryEnabled.checked = !appState.autoMemoryEnabled;
       elements.settingsMessage.textContent = result.error;
       elements.settingsMessage.classList.add('error');
+    }
+  });
+}
+
+if (elements.reflectionEnabled) {
+  elements.reflectionEnabled.addEventListener('change', async () => {
+    appState.reflectionEnabled = elements.reflectionEnabled.checked;
+    const result = await window.pet.saveSettings({
+      model: appState.model,
+      voiceId: elements.voiceSelect.value,
+      voiceEngine: elements.voiceEngine.value,
+      edgeVoice: elements.edgeVoice.value,
+      voiceRate: elements.voiceRate.value,
+      contextEnabled: elements.contextEnabled.checked,
+      localAgentEnabled: elements.localAgentEnabled.checked,
+      autoMemoryEnabled: appState.autoMemoryEnabled,
+      reflectionEnabled: appState.reflectionEnabled
+    });
+    if (result.ok) {
+      updateState(result.state);
+      elements.settingsMessage.textContent = appState.reflectionEnabled
+        ? '每日反思整理已开启，她会把记忆碎片整合成认识。'
+        : '每日反思整理已关闭。';
+    } else {
+      elements.reflectionEnabled.checked = !appState.reflectionEnabled;
+      elements.settingsMessage.textContent = result.error;
+      elements.settingsMessage.classList.add('error');
+    }
+  });
+}
+
+if (elements.reflectNow) {
+  elements.reflectNow.addEventListener('click', async () => {
+    elements.reflectNow.disabled = true;
+    elements.settingsMessage.classList.remove('error');
+    elements.settingsMessage.textContent = '她正在整理记忆……';
+    try {
+      const result = await window.pet.reflectMemoryNow();
+      if (result.ok) {
+        memoryState = result;
+        renderMemory();
+        elements.settingsMessage.textContent = result.added
+          ? `整理完了，形成了 ${result.added} 条新认识，在图里找最亮的神经元。`
+          : '整理完了，这次没有形成新的认识。';
+      } else {
+        elements.settingsMessage.textContent = result.error || '整理失败。';
+        elements.settingsMessage.classList.add('error');
+      }
+    } catch {
+      elements.settingsMessage.textContent = '整理失败，稍后再试。';
+      elements.settingsMessage.classList.add('error');
+    } finally {
+      elements.reflectNow.disabled = false;
     }
   });
 }
