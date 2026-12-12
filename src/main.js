@@ -1648,9 +1648,25 @@ function updateFullscreenVisibility(info) {  if (!mainWindow || mainWindow.isDes
 
 function localWakeScriptPath() {
   if (app.isPackaged) {
-    return path.join(process.resourcesPath, 'app.asar.unpacked', 'src', 'local-wake.exe');
+    return path.join(process.resourcesPath, 'app.asar.unpacked', 'src', 'vosk-wake.py');
   }
-  return path.join(__dirname, 'local-wake.exe');
+  return path.join(__dirname, 'vosk-wake.py');
+}
+
+function localWakeModelPath() {
+  if (app.isPackaged) {
+    return path.join(process.resourcesPath, 'app.asar.unpacked', 'assets', 'vosk-model-small-cn-0.22');
+  }
+  return path.join(__dirname, '..', 'assets', 'vosk-model-small-cn-0.22');
+}
+
+function localWakePythonPath() {
+  const candidates = [
+    process.env.PET_VOSK_PYTHON,
+    'F:\\WhaleGirlPet\\work\\vosk-test\\.venv\\Scripts\\python.exe',
+    'python.exe'
+  ].filter(Boolean);
+  return candidates.find((candidate) => candidate === 'python.exe' || fs.existsSync(candidate)) || 'python.exe';
 }
 
 function handleLocalWakeLine(line) {
@@ -1680,17 +1696,20 @@ function handleLocalWakeLine(line) {
 function startLocalWake() {
   if (!localWakeEnabled || localWakeProcess) return;
   const script = localWakeScriptPath();
-  if (!fs.existsSync(script)) {
-    writeLog('error', 'local wake helper missing', script);
+  const model = localWakeModelPath();
+  const python = localWakePythonPath();
+  if (!fs.existsSync(script) || !fs.existsSync(model)) {
+    writeLog('error', 'local wake helper missing', { script, model });
     return;
   }
   clearTimeout(localWakeRestartTimer);
   localWakeRestartTimer = null;
   localWakeStopping = false;
   try {
-    const child = spawn(script, [], {
+    const child = spawn(python, [script, '--model', model], {
       windowsHide: true,
-      stdio: ['ignore', 'pipe', 'pipe']
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUNBUFFERED: '1' }
     });
     localWakeProcess = child;
     let buffer = '';

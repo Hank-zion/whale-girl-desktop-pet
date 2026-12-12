@@ -1,6 +1,6 @@
 {
   "name": "whale-girl-desktop-pet",
-  "version": "1.4.51",
+  "version": "1.4.52",
   "description": "原创鲸鱼娘 DeepSeek Windows 桌面宠物",
   "main": "src/main.js",
   "author": "Whale Pet Studio",
@@ -31,13 +31,16 @@
       "src/**/*",
       "assets/anim-v0.1/*.webm",
       "assets/anim-v0.1/*.mp4",
+      "assets/vosk-model-small-cn-0.22/**/*",
       "assets/whale-girl-transparent.png",
       "assets/whale-girl.png",
       "package.json"
     ],
     "asarUnpack": [
       "assets/anim-v0.1/**/*",
+      "assets/vosk-model-small-cn-0.22/**/*",
       "src/local-wake.exe",
+      "src/vosk-wake.py",
       "node_modules/active-win/**/*",
       "**/*.node"
     ],
