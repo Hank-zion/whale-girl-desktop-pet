@@ -1414,6 +1414,24 @@ function noteForeground(foreground) {
 
 let perceptionSituation = null;
 let lastReturnGreetAt = 0;
+const MAX_DEFERRED_REMINDERS = 20;
+let deferredReminders = [];
+
+function deferReminder(type, reminder, text) {
+  if (deferredReminders.length >= MAX_DEFERRED_REMINDERS) {
+    deferredReminders.shift();
+  }
+  deferredReminders.push({ type, reminder, text, at: Date.now() });
+}
+
+function flushDeferredReminders() {
+  if (perceptionSituation?.quiet || !deferredReminders.length) return;
+  const queued = deferredReminders.splice(0);
+  for (const item of queued) {
+    if (item.type === 'schedule') displayScheduleReminder(item.reminder);
+    else displayTimerReminder(item.text);
+  }
+}
 
 function notePerception(situation) {
   perceptionSituation = situation || null;
@@ -1444,6 +1462,7 @@ function notePerception(situation) {
     showSpeech('回来啦。', 3600);
     bounce();
   }
+  if (!situation || !situation.quiet) flushDeferredReminders();
 }
 
 const PRODUCTIVE_APPS = new Set([
@@ -1476,6 +1495,35 @@ function playSprayAction() {
   if (perceptionSituation?.quiet) return;
   if (sleeping || dragging || previewAnimation === 'spray') return;
   playIdleAction('spray');
+}
+
+function displayTimerReminder(text) {
+  playReminderChime();
+  showEmote('⏰');
+  showSpeech(text, 8000);
+  if (WATER_RE.test(text)) playSprayAction();
+  elements.petCharacter.classList.add('excited');
+  setTimeout(() => elements.petCharacter.classList.remove('excited'), 700);
+  if (speakReplies) speakReply(text);
+}
+
+function displayScheduleReminder(reminder) {
+  const title = reminder?.title || '日程提醒';
+  const note = reminder?.note ? `，${reminder.note}` : '';
+  const text = `日程：${title}${note}，到点了。`;
+  playReminderChime();
+  showEmote('⏰');
+  showSpeech(text, 8000);
+  clearTimeout(speechTimer);
+  speechPersistent = true;
+  activeScheduleReminder = reminder;
+  elements.scheduleActions.classList.remove('is-hidden');
+  window.pet.ackScheduleReminder(reminder.id).catch(() => {});
+  elements.petCharacter.classList.add('excited');
+  setTimeout(() => elements.petCharacter.classList.remove('excited'), 700);
+  if (WATER_RE.test(`${title} ${note}`)) playSprayAction();
+  if (WALK_RE.test(`${title} ${note}`)) showWalkScene('schedule');
+  if (speakReplies) speakReply(text);
 }
 
 function isWalkCommand(text) {
@@ -5645,31 +5693,20 @@ async function initialize() {
   });
   window.pet.onReminder((reminder) => {
     const text = reminder?.text && reminder.text !== '时间到了。' ? reminder.text : '时间到了。';
-    playReminderChime();
-    showEmote('⏰');
-    showSpeech(text, 8000);
-    if (WATER_RE.test(text)) playSprayAction();
-    elements.petCharacter.classList.add('excited');
-    setTimeout(() => elements.petCharacter.classList.remove('excited'), 700);
-    if (speakReplies) speakReply(text);
+    if (perceptionSituation?.quiet) {
+      deferReminder('timer', reminder, text);
+      return;
+    }
+    displayTimerReminder(text);
   });
   window.pet.onScheduleReminder((reminder) => {
-    const title = reminder?.title || '日程提醒';
-    const note = reminder?.note ? `，${reminder.note}` : '';
-    const text = `日程：${title}${note}，到点了。`;
-    playReminderChime();
-    showEmote('⏰');
-    showSpeech(text, 8000);
-    clearTimeout(speechTimer);
-    speechPersistent = true;
-    activeScheduleReminder = reminder;
-    elements.scheduleActions.classList.remove('is-hidden');
-    window.pet.ackScheduleReminder(reminder.id).catch(() => {});
-    elements.petCharacter.classList.add('excited');
-    setTimeout(() => elements.petCharacter.classList.remove('excited'), 700);
-    if (WATER_RE.test(`${title} ${note}`)) playSprayAction();
-    if (WALK_RE.test(`${title} ${note}`)) showWalkScene('schedule');
-    if (speakReplies) speakReply(text);
+    if (perceptionSituation?.quiet) {
+      // 会议中先收下，不响铃；并立即 ack，避免日程桥接重复推送。
+      window.pet.ackScheduleReminder(reminder.id).catch(() => {});
+      deferReminder('schedule', reminder, '');
+      return;
+    }
+    displayScheduleReminder(reminder);
   });
   window.pet.onAgentTask((task) => {
     const index = agentTasks.findIndex((item) => item.id === task.id);
