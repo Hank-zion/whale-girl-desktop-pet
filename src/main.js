@@ -9,6 +9,7 @@ const memoryExtractor = require('./memory-extractor');
 const reflection = require('./reflection');
 const perception = require('./perception');
 const drives = require('./drives');
+const skills = require('./skills');
 const { MODELS, requestDeepSeek, requestDeepSeekStream, requestDeepSeekMessage, friendlyError } = require('./deepseek');
 
 const WINDOW_WIDTH = 440;
@@ -652,6 +653,20 @@ function tickDriveEngine() {
   if (!settings.drivesEnabled || !settings.perceptionEnabled) return;
   if (Date.now() < initiativeCooldownUntil) return;
   if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible()) return;
+  // A due learned skill outranks a drive initiative: it is time-bound.
+  if (settings.skillsEnabled && lastSituation && !lastSituation.away && !lastSituation.quiet
+    && mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()
+    && Date.now() >= initiativeCooldownUntil) {
+    const due = loadSkills().find((skill) => skills.skillDue(skill));
+    if (due) {
+      due.lastProposedAt = Date.now();
+      saveSkills();
+      writeLog('skills', `proposing skill=${due.name} apps=${skills.skillLabel(due)}`);
+      mainWindow.webContents.send('ui:skill-propose-request', { skillId: due.id });
+      initiativeCooldownUntil = Date.now() + 5 * 60 * 1000;
+      return;
+    }
+  }
   const choice = drives.chooseInitiative(state, {
     now: Date.now(),
     situation: lastSituation,
@@ -671,6 +686,132 @@ function startDriveEngine() {
   const timer = setInterval(() => {
     try { tickDriveEngine(); } catch { /* drives must never break the pet */ }
   }, 60 * 1000);
+  if (typeof timer.unref === 'function') timer.unref();
+}
+
+// Procedural learning: routines mined from the perception log (or
+// taught manually) become skills she proposes at the usual time and
+// runs only after confirmation, through the same gated launcher.
+function skillsPath() {
+  return path.join(app.getPath('userData'), 'skills.json');
+}
+
+let skillList = null;
+
+function loadSkills() {
+  if (skillList) return skillList;
+  try {
+    skillList = skills.normalizeSkills(JSON.parse(fs.readFileSync(skillsPath(), 'utf8')));
+  } catch {
+    skillList = [];
+  }
+  return skillList;
+}
+
+function saveSkills() {
+  try {
+    fs.writeFileSync(skillsPath(), JSON.stringify(skillList, null, 2), { encoding: 'utf8', mode: 0o600 });
+  } catch { /* best-effort */ }
+}
+
+async function launchCustomAppById(id) {
+  const target = readCustomApps().find((item) => item.id === id);
+  if (!target) return { ok: false, error: '这个应用不在白名单里。' };
+  try {
+    const targetPath = String(target.path);
+    if (APP_URL_RE.test(targetPath)) {
+      if (!SAFE_APP_URL_RE.test(targetPath)) {
+        return { ok: false, error: '不允许打开这个链接协议。' };
+      }
+      await shell.openExternal(targetPath);
+      auditControl({ type: 'open_custom_app', args: { id, label: target.label }, ok: true });
+      return { ok: true, message: `已打开${target.label}` };
+    }
+    const viaShell = /^shell:AppsFolder\\/i.test(targetPath) || /\.lnk$/i.test(targetPath);
+    const child = viaShell
+      ? spawn('explorer.exe', [targetPath], { detached: true, stdio: 'ignore', windowsHide: false })
+      : spawn(targetPath, [], { detached: true, stdio: 'ignore', windowsHide: false });
+    await new Promise((resolve, reject) => {
+      child.once('spawn', resolve);
+      child.once('error', reject);
+    });
+    child.unref();
+    auditControl({ type: 'open_custom_app', args: { id, label: target.label }, ok: true });
+    return { ok: true, message: `已打开${target.label}` };
+  } catch {
+    auditControl({ type: 'open_custom_app', args: { id, label: target.label }, ok: false, error: '启动失败' });
+    return { ok: false, error: `打不开${target.label}，检查程序路径。` };
+  }
+}
+
+async function runSkill(skill) {
+  if (!controlEnabled) {
+    return { ok: false, error: '控制模式未开启，先到设置打开“允许操作电脑”。' };
+  }
+  const results = [];
+  for (const appRef of skill.apps) {
+    results.push(await launchCustomAppById(appRef.id));
+    await new Promise((resolve) => setTimeout(resolve, 1400));
+  }
+  const opened = results.filter((result) => result.ok).length;
+  return {
+    ok: opened > 0,
+    opened,
+    total: skill.apps.length,
+    error: opened ? '' : (results[0]?.error || '打开失败。')
+  };
+}
+
+// Map a foreground app name from the perception log to a scanned-app
+// whitelist entry; unmapped apps cannot be launched and block the skill.
+function matchScannedApp(foregroundName) {
+  const needle = String(foregroundName || '').toLowerCase().replace(/\s+/g, '');
+  if (!needle) return null;
+  const apps = readCustomApps();
+  const exact = apps.find((item) => item.label.toLowerCase().replace(/\s+/g, '') === needle);
+  if (exact) return exact;
+  return apps.find((item) => {
+    const label = item.label.toLowerCase().replace(/\s+/g, '');
+    return label.includes(needle) || needle.includes(label);
+  }) || null;
+}
+
+function mineSkillsFromLog() {
+  if (!readSettings().skillsEnabled) return;
+  let log = [];
+  try {
+    log = JSON.parse(fs.readFileSync(perceptionLogPath(), 'utf8'));
+  } catch {
+    return;
+  }
+  const candidates = skills.mineRoutines(log);
+  const list = loadSkills();
+  for (const candidate of candidates) {
+    const refs = candidate.apps.map((name) => matchScannedApp(name));
+    if (refs.some((ref) => !ref)) continue;
+    const ids = refs.map((ref) => ref.id).join('|');
+    if (list.some((skill) => skill.apps.map((appRef) => appRef.id).join('|') === ids)) continue;
+    const hour = Math.floor(candidate.typicalHour);
+    const skill = skills.createSkill({
+      name: `${hour} 点的老样子`,
+      apps: refs.map((ref) => ({ id: ref.id, label: ref.label })),
+      source: 'learned',
+      typicalHour: candidate.typicalHour
+    });
+    list.push(skill);
+    writeLog('skills', `learned routine apps=${skills.skillLabel(skill)} occurrences=${candidate.occurrences} days=${candidate.days}`);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('ui:skill-learned', skill);
+    }
+  }
+  saveSkills();
+}
+
+function startSkillMiner() {
+  const check = () => { try { mineSkillsFromLog(); } catch { /* best-effort */ } };
+  const first = setTimeout(check, 120 * 1000);
+  if (typeof first.unref === 'function') first.unref();
+  const timer = setInterval(check, 6 * 60 * 60 * 1000);
   if (typeof timer.unref === 'function') timer.unref();
 }
 
@@ -1625,6 +1766,7 @@ function readSettings() {
       reflectionEnabled: data.reflectionEnabled !== false,
       perceptionEnabled: data.perceptionEnabled !== false,
       drivesEnabled: data.drivesEnabled !== false,
+      skillsEnabled: data.skillsEnabled !== false,
       activityLevel: ['quiet', 'normal', 'lively'].includes(data.activityLevel) ? data.activityLevel : 'normal',
       autoHideFullscreen: data.autoHideFullscreen !== false
     };
@@ -1642,6 +1784,7 @@ function readSettings() {
       reflectionEnabled: true,
       perceptionEnabled: true,
       drivesEnabled: true,
+      skillsEnabled: true,
       activityLevel: 'normal',
       autoHideFullscreen: true
     };
@@ -1694,6 +1837,7 @@ function publicState() {
     reflectionEnabled: settings.reflectionEnabled,
     perceptionEnabled: settings.perceptionEnabled,
     drivesEnabled: settings.drivesEnabled,
+    skillsEnabled: settings.skillsEnabled,
     activityLevel: settings.activityLevel,
     autoHideFullscreen: settings.autoHideFullscreen,
     edgeVoices: EDGE_VOICES.map((voice) => ({ ...voice })),
@@ -2529,6 +2673,51 @@ function registerIpc() {
   ipcMain.handle('foreground:get', () => lastForeground);
   ipcMain.handle('perception:get', () => lastSituation);
   ipcMain.handle('drives:get', () => drives.publicDriveState(loadDriveState()));
+  ipcMain.handle('skills:get', () => loadSkills());
+  ipcMain.handle('skills:add', (_event, payload) => {
+    const apps = Array.isArray(payload?.apps) ? payload.apps : [];
+    const valid = apps
+      .map((appRef) => readCustomApps().find((item) => item.id === appRef?.id))
+      .filter(Boolean)
+      .map((item) => ({ id: item.id, label: item.label }));
+    if (!valid.length) return { ok: false, error: '先选至少一个应用。' };
+    const skill = skills.createSkill({ name: payload?.name, apps: valid, source: 'manual' });
+    loadSkills().push(skill);
+    saveSkills();
+    return { ok: true, skills: loadSkills() };
+  });
+  ipcMain.handle('skills:remove', (_event, id) => {
+    skillList = loadSkills().filter((skill) => skill.id !== id);
+    saveSkills();
+    return { ok: true, skills: skillList };
+  });
+  ipcMain.handle('skills:run', async (_event, id) => {
+    const skill = loadSkills().find((item) => item.id === id);
+    if (!skill) return { ok: false, error: '技能不存在。' };
+    const result = await runSkill(skill);
+    if (result.ok) {
+      skills.applyFeedback(skill, true);
+      saveSkills();
+    }
+    return { ...result, skills: loadSkills() };
+  });
+  ipcMain.handle('skills:reject', (_event, id) => {
+    const list = loadSkills();
+    const skill = list.find((item) => item.id === id);
+    if (skill && skills.applyFeedback(skill, false)) {
+      skillList = list.filter((item) => item.id !== id);
+      writeLog('skills', `forgot rejected skill=${skill.name}`);
+    }
+    saveSkills();
+    return { ok: true, skills: loadSkills() };
+  });
+  ipcMain.handle('skills:propose-ready', (_event, skillId) => {
+    const skill = loadSkills().find((item) => item.id === skillId);
+    if (skill && mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('ui:skill-propose', skill);
+    }
+    return { ok: true };
+  });
   ipcMain.handle('drives:interacted', () => { noteDriveInteraction(); return { ok: true }; });
   ipcMain.handle('drives:vetoed', () => {
     initiativeCooldownUntil = Date.now() + 20 * 60 * 1000;
@@ -2757,38 +2946,12 @@ function registerIpc() {
 
     if (payload?.type === 'open_custom_app') {
       const id = payload?.args?.id || payload?.id;
-      const target = readCustomApps().find((item) => item.id === id);
-      if (!target) return { ok: false, error: '这个自定义应用不在白名单里。' };
       const now = Date.now();
       if (now - lastControlAt < 1200) {
         return { ok: false, error: '动作太快了，缓一秒再试。' };
       }
       lastControlAt = now;
-      try {
-        const targetPath = String(target.path);
-        if (APP_URL_RE.test(targetPath)) {
-          if (!SAFE_APP_URL_RE.test(targetPath)) {
-            return { ok: false, error: '不允许打开这个链接协议。' };
-          }
-          await shell.openExternal(targetPath);
-          auditControl({ type: 'open_custom_app', args: { id, label: target.label }, ok: true });
-          return { ok: true, message: `已打开${target.label}` };
-        }
-        const viaShell = /^shell:AppsFolder\\/i.test(targetPath) || /\.lnk$/i.test(targetPath);
-        const child = viaShell
-          ? spawn('explorer.exe', [targetPath], { detached: true, stdio: 'ignore', windowsHide: false })
-          : spawn(targetPath, [], { detached: true, stdio: 'ignore', windowsHide: false });
-        await new Promise((resolve, reject) => {
-          child.once('spawn', resolve);
-          child.once('error', reject);
-        });
-        child.unref();
-        auditControl({ type: 'open_custom_app', args: { id, label: target.label }, ok: true });
-        return { ok: true, message: `已打开${target.label}` };
-      } catch {
-        auditControl({ type: 'open_custom_app', args: { id, label: target.label }, ok: false, error: '启动失败' });
-        return { ok: false, error: `打不开${target.label}，检查程序路径。` };
-      }
+      return launchCustomAppById(id);
     }
 
     let actionModule;
@@ -2876,6 +3039,9 @@ function registerIpc() {
     const drivesEnabled = typeof payload.drivesEnabled === 'boolean'
       ? payload.drivesEnabled
       : current.drivesEnabled;
+    const skillsEnabled = typeof payload.skillsEnabled === 'boolean'
+      ? payload.skillsEnabled
+      : current.skillsEnabled;
     const activityLevel = ['quiet', 'normal', 'lively'].includes(payload.activityLevel)
       ? payload.activityLevel
       : current.activityLevel;
@@ -2897,7 +3063,7 @@ function registerIpc() {
       encryptedApiKey = safeStorage.encryptString(apiKey).toString('base64');
     }
 
-    writeSettings({ model, encryptedApiKey, voiceId, voiceEngine, edgeVoice, voiceRate, contextEnabled, localAgentEnabled, autoMemoryEnabled, reflectionEnabled, perceptionEnabled, drivesEnabled, activityLevel, autoHideFullscreen });
+    writeSettings({ model, encryptedApiKey, voiceId, voiceEngine, edgeVoice, voiceRate, contextEnabled, localAgentEnabled, autoMemoryEnabled, reflectionEnabled, perceptionEnabled, drivesEnabled, skillsEnabled, activityLevel, autoHideFullscreen });
     return { ok: true, state: publicState() };
   });
 
@@ -3234,6 +3400,7 @@ if (!gotLock) {
     startReflectionScheduler();
     startPerceptionSampler();
     startDriveEngine();
+    startSkillMiner();
     setTimeout(() => {
       scanCustomApps().then((result) => {
         if (result.added && mainWindow && !mainWindow.isDestroyed()) {

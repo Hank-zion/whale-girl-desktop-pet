@@ -197,6 +197,17 @@
           </select>
         </div>
         <p id="drivesStatus" class="field-help">她的需求：—</p>
+        <label class="voice-check"><input id="skillsEnabled" type="checkbox"> 程序性学习（她会学你的流程）</label>
+        <p class="field-help">她会观察你每天打开应用的顺序，重复几次后学会成技能，到点提议“老样子？”，你点头才依次打开（需要开启“允许操作电脑”）。被拒两次她会自动忘掉。也可以在下面手动教她。</p>
+        <div id="skillList" class="memory-list"></div>
+        <div class="memory-form">
+          <input id="skillName" maxlength="24" placeholder="技能名：比如“开工”">
+        </div>
+        <select id="skillApps" multiple size="6" aria-label="选择要依次打开的应用（可多选）"></select>
+        <div class="field-label-row">
+          <span class="field-label">按住 Ctrl 多选，顺序即打开顺序</span>
+          <button id="addSkill" class="text-button" type="button">教她这个流程</button>
+        </div>
         <label class="voice-check"><input id="proactiveEnabled" type="checkbox"> 久坐提醒</label>
         <p class="field-help">同一应用连续 50 分钟提醒一次；专注、深夜和面板打开时不打扰。</p>
         <label class="voice-check"><input id="autoHideFullscreen" type="checkbox"> 全屏时自动隐藏</label>
@@ -309,6 +320,10 @@
       <div id="scheduleActions" class="schedule-actions is-hidden">
         <button type="button" data-schedule-action="done">完成</button>
         <button type="button" data-schedule-action="snooze">稍后 5 分钟</button>
+      </div>
+      <div id="skillActions" class="schedule-actions is-hidden">
+        <button type="button" data-skill-action="run">好，打开</button>
+        <button type="button" data-skill-action="reject">不用了</button>
       </div>
       <svg class="speech-tail" viewBox="0 0 34 18" aria-hidden="true">
         <path d="M1 1 L12 11 Q17 16 22 11 L33 1"></path>

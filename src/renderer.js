@@ -106,6 +106,12 @@ const elements = {
   drivesEnabled: byId('drivesEnabled'),
   activityLevel: byId('activityLevel'),
   drivesStatus: byId('drivesStatus'),
+  skillsEnabled: byId('skillsEnabled'),
+  skillList: byId('skillList'),
+  skillName: byId('skillName'),
+  skillApps: byId('skillApps'),
+  addSkill: byId('addSkill'),
+  skillActions: byId('skillActions'),
   reflectNow: byId('reflectNow'),
   memoryInput: byId('memoryInput'),
   addMemory: byId('addMemory'),
@@ -128,7 +134,7 @@ const persona = window.pet.getPersona();
 const SECRETARY = persona.secretary || {};
 const conversation = [];
 let agentTasks = [];
-let appState = { alwaysOnTop: true, hasApiKey: false, model: 'deepseek-flash', voiceId: 'stella', voiceEngine: 'edge', edgeVoice: 'zh-CN-XiaoxiaoNeural', voiceRate: '1.0', contextEnabled: true, localAgentEnabled: true, autoMemoryEnabled: true, reflectionEnabled: true, perceptionEnabled: true, drivesEnabled: true, activityLevel: 'normal', autoHideFullscreen: true, foreground: { app: '', title: '' }, edgeVoices: [], customApps: [], models: [], voices: [] };
+let appState = { alwaysOnTop: true, hasApiKey: false, model: 'deepseek-flash', voiceId: 'stella', voiceEngine: 'edge', edgeVoice: 'zh-CN-XiaoxiaoNeural', voiceRate: '1.0', contextEnabled: true, localAgentEnabled: true, autoMemoryEnabled: true, reflectionEnabled: true, perceptionEnabled: true, drivesEnabled: true, skillsEnabled: true, activityLevel: 'normal', autoHideFullscreen: true, foreground: { app: '', title: '' }, edgeVoices: [], customApps: [], models: [], voices: [] };
 let busy = false;
 let typingElement = null;
 let speechTimer = null;
@@ -586,6 +592,8 @@ function hideSpeechBubble() {
 
 function hideScheduleActions() {
   if (elements.scheduleActions) elements.scheduleActions.classList.add('is-hidden');
+  if (elements.skillActions) elements.skillActions.classList.add('is-hidden');
+  activeSkillProposal = null;
   activeScheduleReminder = null;
 }
 
@@ -1507,6 +1515,86 @@ function noteDriveInteraction() {
   window.pet.noteDriveInteraction().catch(() => {});
 }
 
+let activeSkillProposal = null;
+let skillState = [];
+
+function renderSkills() {
+  if (!elements.skillList) return;
+  elements.skillList.replaceChildren();
+  if (!skillState.length) {
+    const empty = document.createElement('p');
+    empty.className = 'field-help';
+    empty.textContent = '还没有技能。手动教她一个，或等她观察几天自己学会。';
+    elements.skillList.appendChild(empty);
+    return;
+  }
+  for (const skill of skillState) {
+    const row = document.createElement('div');
+    row.className = 'memory-item';
+    const main = document.createElement('div');
+    main.className = 'memory-main';
+    const text = document.createElement('span');
+    text.textContent = `${skill.name}：${skill.apps.map((appRef) => appRef.label).join(' → ')}`;
+    const meta = document.createElement('small');
+    meta.className = 'memory-meta';
+    meta.textContent = skill.source === 'learned'
+      ? `她自己学会的 · 用过 ${skill.accepts} 次`
+      : `你教她的 · 用过 ${skill.accepts} 次`;
+    main.append(text, meta);
+    const run = document.createElement('button');
+    run.type = 'button';
+    run.className = 'text-button';
+    run.textContent = '运行';
+    run.addEventListener('click', async () => {
+      run.disabled = true;
+      const result = await window.pet.runSkill(skill.id);
+      run.disabled = false;
+      if (result.skills) { skillState = result.skills; renderSkills(); }
+      elements.settingsMessage.textContent = result.ok
+        ? `已依次打开 ${result.opened}/${result.total} 个应用。`
+        : (result.error || '运行失败。');
+      elements.settingsMessage.classList.toggle('error', !result.ok);
+    });
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'text-button';
+    remove.textContent = '删除';
+    remove.addEventListener('click', async () => {
+      const result = await window.pet.removeSkill(skill.id);
+      if (result.skills) { skillState = result.skills; renderSkills(); }
+    });
+    row.append(main, run, remove);
+    elements.skillList.appendChild(row);
+  }
+}
+
+function refreshSkills() {
+  if (!window.pet.getSkills) return;
+  window.pet.getSkills().then((list) => {
+    skillState = Array.isArray(list) ? list : [];
+    renderSkills();
+  }).catch(() => {});
+  if (elements.skillApps && Array.isArray(appState.customApps)) {
+    const selected = new Set([...elements.skillApps.selectedOptions].map((option) => option.value));
+    elements.skillApps.replaceChildren();
+    for (const appItem of appState.customApps) {
+      const option = document.createElement('option');
+      option.value = appItem.id;
+      option.textContent = appItem.label;
+      option.selected = selected.has(appItem.id);
+      elements.skillApps.appendChild(option);
+    }
+  }
+}
+
+function proposeSkill(skill) {
+  if (!skill || initiativeBlocked()) return;
+  activeSkillProposal = skill;
+  showSpeech(`老样子？依次打开${skill.apps.map((appRef) => appRef.label).join('、')}。`, 30000);
+  if (elements.skillActions) elements.skillActions.classList.remove('is-hidden');
+  bounce();
+}
+
 const PRODUCTIVE_APPS = new Set([
   'Code', 'Visual Studio Code', 'WINWORD', 'EXCEL', 'POWERPNT',
   'ksolaunch', 'Obsidian', 'chrome', 'Google Chrome', 'msedge',
@@ -1687,6 +1775,7 @@ function updateState(nextState) {
   if (elements.reflectionEnabled) elements.reflectionEnabled.checked = appState.reflectionEnabled !== false;
   if (elements.perceptionEnabled) elements.perceptionEnabled.checked = appState.perceptionEnabled !== false;
   if (elements.drivesEnabled) elements.drivesEnabled.checked = appState.drivesEnabled !== false;
+  if (elements.skillsEnabled) elements.skillsEnabled.checked = appState.skillsEnabled !== false;
   if (elements.activityLevel) elements.activityLevel.value = appState.activityLevel || 'normal';
   updateForegroundUI();
   populateVoiceOptions();
@@ -1836,6 +1925,7 @@ function toggleChat() {
 async function showSettings(from = 'pet') {
   clearTimeout(onboardTimer);
   refreshDrivesStatus();
+  refreshSkills();
   hidePetToolbarNow();
   await ensureWindowExpanded();
   if (sleeping) wakeUp(true);
@@ -1878,6 +1968,7 @@ async function showSettings(from = 'pet') {
   if (elements.reflectionEnabled) elements.reflectionEnabled.checked = appState.reflectionEnabled !== false;
   if (elements.perceptionEnabled) elements.perceptionEnabled.checked = appState.perceptionEnabled !== false;
   if (elements.drivesEnabled) elements.drivesEnabled.checked = appState.drivesEnabled !== false;
+  if (elements.skillsEnabled) elements.skillsEnabled.checked = appState.skillsEnabled !== false;
   if (elements.activityLevel) elements.activityLevel.value = appState.activityLevel || 'normal';
   updateForegroundUI();
   renderCustomApps();
@@ -4890,6 +4981,7 @@ elements.saveSettings.addEventListener('click', async () => {
     reflectionEnabled: elements.reflectionEnabled ? elements.reflectionEnabled.checked : appState.reflectionEnabled !== false,
     perceptionEnabled: elements.perceptionEnabled ? elements.perceptionEnabled.checked : appState.perceptionEnabled !== false,
     drivesEnabled: elements.drivesEnabled ? elements.drivesEnabled.checked : appState.drivesEnabled !== false,
+    skillsEnabled: elements.skillsEnabled ? elements.skillsEnabled.checked : appState.skillsEnabled !== false,
     activityLevel: elements.activityLevel ? elements.activityLevel.value : (appState.activityLevel || 'normal'),
     autoHideFullscreen: elements.autoHideFullscreen.checked
   });
@@ -5003,6 +5095,27 @@ elements.petCharacter.addEventListener('dblclick', () => {
   clearTimeout(clickTimer);
   openQuickTalk();
 });
+
+if (elements.skillActions) {
+  elements.skillActions.addEventListener('click', async (event) => {
+    const action = event.target?.dataset?.skillAction;
+    if (!action || !activeSkillProposal) return;
+    event.stopPropagation();
+    const skill = activeSkillProposal;
+    activeSkillProposal = null;
+    elements.skillActions.classList.add('is-hidden');
+    if (action === 'run') {
+      showSpeech('好，我依次打开。', 4000);
+      const result = await window.pet.runSkill(skill.id);
+      if (result.skills) { skillState = result.skills; renderSkills(); }
+      showSpeech(result.ok ? '都打开啦。' : (result.error || '没打开成功。'), 5000);
+    } else {
+      const result = await window.pet.rejectSkill(skill.id);
+      if (result.skills) { skillState = result.skills; renderSkills(); }
+      showSpeech('好，那今天不用。', 3600);
+    }
+  });
+}
 
 elements.speechBubble.addEventListener('click', () => showChat());
 
@@ -5344,6 +5457,7 @@ async function saveDriveSettings(message) {
     reflectionEnabled: appState.reflectionEnabled,
     perceptionEnabled: appState.perceptionEnabled,
     drivesEnabled: appState.drivesEnabled,
+    skillsEnabled: appState.skillsEnabled,
     activityLevel: appState.activityLevel
   });
   if (result.ok) {
@@ -5370,6 +5484,40 @@ if (elements.activityLevel) {
     appState.activityLevel = elements.activityLevel.value;
     const label = { quiet: '安静', normal: '适中', lively: '活泼' }[appState.activityLevel] || '适中';
     saveDriveSettings(`活跃度已设为${label}。`);
+  });
+}
+
+if (elements.skillsEnabled) {
+  elements.skillsEnabled.addEventListener('change', () => {
+    appState.skillsEnabled = elements.skillsEnabled.checked;
+    saveDriveSettings(appState.skillsEnabled
+      ? '程序性学习已开启，她会观察并学你的流程。'
+      : '程序性学习已关闭，她不再学习新流程。');
+  });
+}
+
+if (elements.addSkill) {
+  elements.addSkill.addEventListener('click', async () => {
+    const apps = [...elements.skillApps.selectedOptions].map((option) => ({ id: option.value }));
+    if (!apps.length) {
+      elements.settingsMessage.textContent = '先在列表里选至少一个应用（按住 Ctrl 多选）。';
+      elements.settingsMessage.classList.add('error');
+      return;
+    }
+    const result = await window.pet.addSkill({
+      name: elements.skillName.value.trim(),
+      apps
+    });
+    if (result.ok) {
+      skillState = result.skills;
+      renderSkills();
+      elements.skillName.value = '';
+      elements.settingsMessage.classList.remove('error');
+      elements.settingsMessage.textContent = '学会了，在技能列表里点“运行”就能依次打开。';
+    } else {
+      elements.settingsMessage.textContent = result.error || '添加失败。';
+      elements.settingsMessage.classList.add('error');
+    }
   });
 }
 
@@ -5774,6 +5922,26 @@ async function initialize() {
     });
   }
   if (window.pet.onInitiative) window.pet.onInitiative((initiative) => performInitiative(initiative));
+  if (window.pet.onSkillProposeRequest) {
+    window.pet.onSkillProposeRequest((request) => {
+      if (!request?.skillId) return;
+      if (initiativeBlocked()) {
+        window.pet.driveVetoed().catch(() => {});
+      } else {
+        window.pet.skillProposeReady(request.skillId).catch(() => {});
+      }
+    });
+  }
+  if (window.pet.onSkillPropose) window.pet.onSkillPropose((skill) => proposeSkill(skill));
+  if (window.pet.onSkillLearned) {
+    window.pet.onSkillLearned((skill) => {
+      refreshSkills();
+      if (!initiativeBlocked()) {
+        showSpeech(`我发现你有个习惯流程：${skill.apps.map((appRef) => appRef.label).join('、')}。我学会了，到点会问你。`, 9000);
+      }
+    });
+  }
+  refreshSkills();
   refreshDrivesStatus();
   window.pet.getForeground().then((foreground) => noteForeground(foreground)).catch(() => {});
   window.pet.onAgentStatus((status) => applyAgentStatus(status));
