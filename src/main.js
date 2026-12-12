@@ -7,6 +7,7 @@ const { SYSTEM_PROMPT } = require('./persona');
 const neuronMemory = require('./neuron-memory');
 const memoryExtractor = require('./memory-extractor');
 const reflection = require('./reflection');
+const perception = require('./perception');
 const { MODELS, requestDeepSeek, requestDeepSeekStream, requestDeepSeekMessage, friendlyError } = require('./deepseek');
 
 const WINDOW_WIDTH = 440;
@@ -484,6 +485,41 @@ function startReflectionScheduler() {
   const first = setTimeout(check, 90 * 1000);
   if (typeof first.unref === 'function') first.unref();
   const timer = setInterval(check, 6 * 60 * 60 * 1000);
+  if (typeof timer.unref === 'function') timer.unref();
+}
+
+// Continuous perception: fold foreground app + system idle + clock
+// into a situation model every 30s. Local only; the model receives a
+// category-level summary sentence, never app names or window titles.
+const perceptionState = perception.createPerceptionState();
+let lastSituation = null;
+
+function samplePerception() {
+  if (!readSettings().perceptionEnabled) {
+    lastSituation = null;
+    return null;
+  }
+  let idleSeconds = 0;
+  try {
+    idleSeconds = powerMonitor.getSystemIdleTime();
+  } catch {
+    idleSeconds = 0;
+  }
+  lastSituation = perception.updatePerception(perceptionState, {
+    app: lastForeground.app,
+    title: lastForeground.title,
+    idleSeconds,
+    now: Date.now()
+  });
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('ui:perception', lastSituation);
+  }
+  return lastSituation;
+}
+
+function startPerceptionSampler() {
+  samplePerception();
+  const timer = setInterval(samplePerception, 30 * 1000);
   if (typeof timer.unref === 'function') timer.unref();
 }
 
@@ -1436,6 +1472,7 @@ function readSettings() {
       localAgentEnabled: data.localAgentEnabled !== false,
       autoMemoryEnabled: data.autoMemoryEnabled !== false,
       reflectionEnabled: data.reflectionEnabled !== false,
+      perceptionEnabled: data.perceptionEnabled !== false,
       autoHideFullscreen: data.autoHideFullscreen !== false
     };
   } catch {
@@ -1450,6 +1487,7 @@ function readSettings() {
       localAgentEnabled: true,
       autoMemoryEnabled: true,
       reflectionEnabled: true,
+      perceptionEnabled: true,
       autoHideFullscreen: true
     };
   }
@@ -1499,6 +1537,7 @@ function publicState() {
     localAgentEnabled: settings.localAgentEnabled,
     autoMemoryEnabled: settings.autoMemoryEnabled,
     reflectionEnabled: settings.reflectionEnabled,
+    perceptionEnabled: settings.perceptionEnabled,
     autoHideFullscreen: settings.autoHideFullscreen,
     edgeVoices: EDGE_VOICES.map((voice) => ({ ...voice })),
     customApps: customAppsPublic(),
@@ -2255,9 +2294,11 @@ function buildChatApiMessages(payload) {
   const systemContent = [
     SYSTEM_PROMPT,
     `现在是 ${now}。`,
-    settings.contextEnabled && lastForeground.app
-      ? `用户当前前台应用：${lastForeground.app}（只知道应用名，不要编造窗口内容）。`
-      : '',
+    settings.contextEnabled && settings.perceptionEnabled && lastSituation
+      ? `当前情境（她感知到的，自然地体现在语气里，不要复述）：${lastSituation.summary}`
+      : settings.contextEnabled && lastForeground.app
+        ? `用户当前前台应用：${lastForeground.app}（只知道应用名，不要编造窗口内容）。`
+        : '',
     core.length ? `核心记忆（一直记得）：\n${core.map((item) => `- ${item.text}`).join('\n')}` : '',
     recalled.length
       ? `这句话唤醒的相关记忆（自然地用，不要逐条复述，也不要说“根据我的记忆”）：\n${recalled.map((item) => `- ${item.text}`).join('\n')}`
@@ -2329,6 +2370,7 @@ async function runAgentLoop(apiMessages, settings, apiKey) {
 function registerIpc() {
   ipcMain.handle('app:get-state', () => publicState());
   ipcMain.handle('foreground:get', () => lastForeground);
+  ipcMain.handle('perception:get', () => lastSituation);
   ipcMain.handle('local-wake:set', (_event, value) => setLocalWakeEnabled(value));
   ipcMain.handle('local-wake:pause', () => {
     stopLocalWake(true, 'pause');
@@ -2654,6 +2696,9 @@ function registerIpc() {
     const reflectionEnabled = typeof payload.reflectionEnabled === 'boolean'
       ? payload.reflectionEnabled
       : current.reflectionEnabled;
+    const perceptionEnabled = typeof payload.perceptionEnabled === 'boolean'
+      ? payload.perceptionEnabled
+      : current.perceptionEnabled;
     const autoHideFullscreen = typeof payload.autoHideFullscreen === 'boolean'
       ? payload.autoHideFullscreen
       : current.autoHideFullscreen;
@@ -2672,7 +2717,7 @@ function registerIpc() {
       encryptedApiKey = safeStorage.encryptString(apiKey).toString('base64');
     }
 
-    writeSettings({ model, encryptedApiKey, voiceId, voiceEngine, edgeVoice, voiceRate, contextEnabled, localAgentEnabled, autoMemoryEnabled, reflectionEnabled, autoHideFullscreen });
+    writeSettings({ model, encryptedApiKey, voiceId, voiceEngine, edgeVoice, voiceRate, contextEnabled, localAgentEnabled, autoMemoryEnabled, reflectionEnabled, perceptionEnabled, autoHideFullscreen });
     return { ok: true, state: publicState() };
   });
 
@@ -3002,6 +3047,7 @@ if (!gotLock) {
     startAgentTaskRunner();
     startScheduleBridge();
     startReflectionScheduler();
+    startPerceptionSampler();
     setTimeout(() => {
       scanCustomApps().then((result) => {
         if (result.added && mainWindow && !mainWindow.isDestroyed()) {

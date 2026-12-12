@@ -100,6 +100,8 @@ const elements = {
   memoryDetail: byId('memoryDetail'),
   autoMemoryEnabled: byId('autoMemoryEnabled'),
   reflectionEnabled: byId('reflectionEnabled'),
+  perceptionEnabled: byId('perceptionEnabled'),
+  perceptionStatus: byId('perceptionStatus'),
   reflectNow: byId('reflectNow'),
   memoryInput: byId('memoryInput'),
   addMemory: byId('addMemory'),
@@ -122,7 +124,7 @@ const persona = window.pet.getPersona();
 const SECRETARY = persona.secretary || {};
 const conversation = [];
 let agentTasks = [];
-let appState = { alwaysOnTop: true, hasApiKey: false, model: 'deepseek-flash', voiceId: 'stella', voiceEngine: 'edge', edgeVoice: 'zh-CN-XiaoxiaoNeural', voiceRate: '1.0', contextEnabled: true, localAgentEnabled: true, autoMemoryEnabled: true, reflectionEnabled: true, autoHideFullscreen: true, foreground: { app: '', title: '' }, edgeVoices: [], customApps: [], models: [], voices: [] };
+let appState = { alwaysOnTop: true, hasApiKey: false, model: 'deepseek-flash', voiceId: 'stella', voiceEngine: 'edge', edgeVoice: 'zh-CN-XiaoxiaoNeural', voiceRate: '1.0', contextEnabled: true, localAgentEnabled: true, autoMemoryEnabled: true, reflectionEnabled: true, perceptionEnabled: true, autoHideFullscreen: true, foreground: { app: '', title: '' }, edgeVoices: [], customApps: [], models: [], voices: [] };
 let busy = false;
 let typingElement = null;
 let speechTimer = null;
@@ -1409,6 +1411,27 @@ function noteForeground(foreground) {
   updateForegroundUI();
 }
 
+let perceptionSituation = null;
+let lastReturnGreetAt = 0;
+
+function notePerception(situation) {
+  perceptionSituation = situation || null;
+  if (elements.perceptionStatus) {
+    elements.perceptionStatus.textContent = !situation
+      ? '她的感知：已关闭'
+      : situation.away
+        ? `她的感知：你离开了约 ${Math.max(1, situation.idleMinutes)} 分钟 · ${situation.timeBand}`
+        : `她的感知：正在${situation.label}${situation.sessionMinutes >= 1 ? ` · 已持续 ${situation.sessionMinutes} 分钟` : ''} · ${situation.timeBand}${situation.quiet ? ' · 安静模式' : ''}`;
+  }
+  if (situation?.returned && !sleeping && !document.hidden && !isPanelOpen()
+    && Date.now() - lastReturnGreetAt > 30 * 60 * 1000) {
+    lastReturnGreetAt = Date.now();
+    showEmote('♪');
+    showSpeech('回来啦。', 3600);
+    bounce();
+  }
+}
+
 const PRODUCTIVE_APPS = new Set([
   'Code', 'Visual Studio Code', 'WINWORD', 'EXCEL', 'POWERPNT',
   'ksolaunch', 'Obsidian', 'chrome', 'Google Chrome', 'msedge',
@@ -1421,6 +1444,7 @@ function checkProactive() {
   if (Date.now() - foregroundStartedAt < 50 * 60 * 1000) return;
   if (Date.now() - lastProactiveAt < 90 * 60 * 1000) return;
   if (sleeping || focusEndsAt || document.hidden || isPanelOpen()) return;
+  if (perceptionSituation?.quiet || perceptionSituation?.away) return;
   if (!PRODUCTIVE_APPS.has(lastForegroundApp)) return;
   const hour = new Date().getHours();
   if (hour >= 23 || hour < 7) return;
@@ -1435,6 +1459,7 @@ const WATER_RE = /(喝水|饮水|补水|一杯水|水杯|水\s*\d*\s*(?:ml|毫�
 const WALK_RE = /(散步|走走|走两步|活动一下|休息一下)/i;
 
 function playSprayAction() {
+  if (perceptionSituation?.quiet) return;
   if (sleeping || dragging || previewAnimation === 'spray') return;
   playIdleAction('spray');
 }
@@ -1556,6 +1581,7 @@ function updateState(nextState) {
   elements.contextEnabled.checked = appState.contextEnabled !== false;
   if (elements.autoMemoryEnabled) elements.autoMemoryEnabled.checked = appState.autoMemoryEnabled !== false;
   if (elements.reflectionEnabled) elements.reflectionEnabled.checked = appState.reflectionEnabled !== false;
+  if (elements.perceptionEnabled) elements.perceptionEnabled.checked = appState.perceptionEnabled !== false;
   updateForegroundUI();
   populateVoiceOptions();
   renderCustomApps();
@@ -1743,6 +1769,7 @@ async function showSettings(from = 'pet') {
   elements.localAgentEnabled.checked = appState.localAgentEnabled !== false;
   if (elements.autoMemoryEnabled) elements.autoMemoryEnabled.checked = appState.autoMemoryEnabled !== false;
   if (elements.reflectionEnabled) elements.reflectionEnabled.checked = appState.reflectionEnabled !== false;
+  if (elements.perceptionEnabled) elements.perceptionEnabled.checked = appState.perceptionEnabled !== false;
   updateForegroundUI();
   renderCustomApps();
   renderMemory();
@@ -4296,6 +4323,7 @@ function playOneShot(name) {
 }
 
 function canIdleAction() {
+  if (perceptionSituation?.quiet) return false;
   if (previewAnimation) return false;
   if (document.hidden || sleeping || dragging || petting || audioPlayer) return false;
   if (actionTimer) return false;
@@ -4750,6 +4778,7 @@ elements.saveSettings.addEventListener('click', async () => {
     localAgentEnabled: elements.localAgentEnabled.checked,
     autoMemoryEnabled: elements.autoMemoryEnabled ? elements.autoMemoryEnabled.checked : appState.autoMemoryEnabled !== false,
     reflectionEnabled: elements.reflectionEnabled ? elements.reflectionEnabled.checked : appState.reflectionEnabled !== false,
+    perceptionEnabled: elements.perceptionEnabled ? elements.perceptionEnabled.checked : appState.perceptionEnabled !== false,
     autoHideFullscreen: elements.autoHideFullscreen.checked
   });
   elements.saveSettings.disabled = false;
@@ -5161,6 +5190,35 @@ if (elements.reflectionEnabled) {
   });
 }
 
+if (elements.perceptionEnabled) {
+  elements.perceptionEnabled.addEventListener('change', async () => {
+    appState.perceptionEnabled = elements.perceptionEnabled.checked;
+    const result = await window.pet.saveSettings({
+      model: appState.model,
+      voiceId: elements.voiceSelect.value,
+      voiceEngine: elements.voiceEngine.value,
+      edgeVoice: elements.edgeVoice.value,
+      voiceRate: elements.voiceRate.value,
+      contextEnabled: elements.contextEnabled.checked,
+      localAgentEnabled: elements.localAgentEnabled.checked,
+      autoMemoryEnabled: appState.autoMemoryEnabled,
+      reflectionEnabled: appState.reflectionEnabled,
+      perceptionEnabled: appState.perceptionEnabled
+    });
+    if (result.ok) {
+      updateState(result.state);
+      if (!appState.perceptionEnabled) notePerception(null);
+      elements.settingsMessage.textContent = appState.perceptionEnabled
+        ? '持续感知已开启，她会知道你正在做什么。'
+        : '持续感知已关闭，她不再感知你的活动。';
+    } else {
+      elements.perceptionEnabled.checked = !appState.perceptionEnabled;
+      elements.settingsMessage.textContent = result.error;
+      elements.settingsMessage.classList.add('error');
+    }
+  });
+}
+
 if (elements.reflectNow) {
   elements.reflectNow.addEventListener('click', async () => {
     elements.reflectNow.disabled = true;
@@ -5549,6 +5607,8 @@ async function initialize() {
   setVoiceEnabled(speakReplies, { persist: false, announce: false });
   window.pet.onTopChanged((value) => updateState({ alwaysOnTop: value }));
   window.pet.onForeground((foreground) => noteForeground(foreground));
+  if (window.pet.onPerception) window.pet.onPerception((situation) => notePerception(situation));
+  if (window.pet.getPerception) window.pet.getPerception().then((situation) => notePerception(situation)).catch(() => {});
   window.pet.getForeground().then((foreground) => noteForeground(foreground)).catch(() => {});
   window.pet.onAgentStatus((status) => applyAgentStatus(status));
   window.pet.onAppsUpdated((apps) => {
