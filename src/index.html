@@ -186,6 +186,17 @@
         <label class="voice-check"><input id="perceptionEnabled" type="checkbox"> 持续感知</label>
         <p class="field-help">她会感知你在做什么、做了多久、是否离开：开会时自动安静，你回来时打招呼，聊天语气也会随情境变。只在本机判断，发给模型的只有类别（如“正在写代码”），不含应用名和窗口标题。</p>
         <p id="perceptionStatus" class="field-help">她的感知：—</p>
+        <label class="voice-check"><input id="drivesEnabled" type="checkbox"> 内在驱动（她会主动找你）</label>
+        <p class="field-help">陪伴、好奇、关心、玩耍四个需求会随时间和情境涨落，涨满了她会自己走过来、分享刚想通的事、提醒你休息或邀你玩。开会、专注、深夜时冻结，每天主动开口有上限，被无视会自动收敛。</p>
+        <div class="field-label-row">
+          <span class="field-label">活跃度</span>
+          <select id="activityLevel">
+            <option value="quiet">安静</option>
+            <option value="normal">适中</option>
+            <option value="lively">活泼</option>
+          </select>
+        </div>
+        <p id="drivesStatus" class="field-help">她的需求：—</p>
         <label class="voice-check"><input id="proactiveEnabled" type="checkbox"> 久坐提醒</label>
         <p class="field-help">同一应用连续 50 分钟提醒一次；专注、深夜和面板打开时不打扰。</p>
         <label class="voice-check"><input id="autoHideFullscreen" type="checkbox"> 全屏时自动隐藏</label>

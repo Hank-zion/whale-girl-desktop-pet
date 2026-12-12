@@ -8,6 +8,7 @@ const neuronMemory = require('./neuron-memory');
 const memoryExtractor = require('./memory-extractor');
 const reflection = require('./reflection');
 const perception = require('./perception');
+const drives = require('./drives');
 const { MODELS, requestDeepSeek, requestDeepSeekStream, requestDeepSeekMessage, friendlyError } = require('./deepseek');
 
 const WINDOW_WIDTH = 440;
@@ -511,6 +512,7 @@ function samplePerception() {
     idleSeconds,
     now: Date.now()
   });
+  logPerceptionTransition(lastSituation);
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('ui:perception', lastSituation);
   }
@@ -520,6 +522,155 @@ function samplePerception() {
 function startPerceptionSampler() {
   samplePerception();
   const timer = setInterval(samplePerception, 30 * 1000);
+  if (typeof timer.unref === 'function') timer.unref();
+}
+
+// Inner drives: four needs fed by perception + memory events. When one
+// crosses its threshold within the interruption budget, she initiates:
+// main proposes, renderer vetoes if she is sleeping/focused/panel-open,
+// then main generates one short line (flash, template fallback).
+function drivesPath() {
+  return path.join(app.getPath('userData'), 'drives.json');
+}
+
+function perceptionLogPath() {
+  return path.join(app.getPath('userData'), 'perception-log.json');
+}
+
+let driveState = null;
+let initiativeCooldownUntil = 0;
+
+function loadDriveState() {
+  if (driveState) return driveState;
+  try {
+    driveState = drives.normalizeDriveState(JSON.parse(fs.readFileSync(drivesPath(), 'utf8')));
+  } catch {
+    driveState = drives.createDriveState();
+  }
+  return driveState;
+}
+
+function saveDriveState() {
+  try {
+    fs.writeFileSync(drivesPath(), JSON.stringify(driveState, null, 2), { encoding: 'utf8', mode: 0o600 });
+  } catch { /* drives are best-effort */ }
+}
+
+function noteDriveInteraction() {
+  const state = loadDriveState();
+  drives.noteInteraction(state);
+  saveDriveState();
+}
+
+// Perception transition log: raw material for procedural learning
+// (organ 4). Local only, pruned to 14 days.
+let perceptionLog = null;
+let lastLoggedApp = '';
+
+function logPerceptionTransition(situation) {
+  if (!situation || situation.away) return;
+  const key = `${situation.app}|${situation.category}`;
+  if (key === lastLoggedApp) return;
+  lastLoggedApp = key;
+  if (!perceptionLog) {
+    try {
+      perceptionLog = JSON.parse(fs.readFileSync(perceptionLogPath(), 'utf8'));
+      if (!Array.isArray(perceptionLog)) perceptionLog = [];
+    } catch {
+      perceptionLog = [];
+    }
+  }
+  const now = Date.now();
+  perceptionLog.push({ at: now, app: situation.app, category: situation.category });
+  perceptionLog = perceptionLog.filter((entry) => now - entry.at < 14 * 24 * 60 * 60 * 1000).slice(-3000);
+  try {
+    fs.writeFileSync(perceptionLogPath(), JSON.stringify(perceptionLog), { encoding: 'utf8', mode: 0o600 });
+  } catch { /* best-effort */ }
+}
+
+const INITIATIVE_TEMPLATES = {
+  companion: ['好久没理我了，陪我待一会儿吧。', '你在忙什么呀，我过来看看。'],
+  curiosity: ['我刚刚整理记忆的时候，想到一件关于你的事。'],
+  care: ['你已经忙了好久了，起来伸个懒腰吧。', '眼睛休息一下，我喷点水给你提提神。'],
+  play: ['陪我玩一会儿嘛，就一小会儿。', '我们去散散步吧，我先走两步给你看。']
+};
+
+async function generateInitiativeLine(drive, situation) {
+  const templates = INITIATIVE_TEMPLATES[drive];
+  const fallback = templates[Math.floor(Math.random() * templates.length)];
+  const apiKey = getApiKey();
+  if (!apiKey) return fallback;
+  let material = '';
+  if (drive === 'curiosity') {
+    const brain = readBrain();
+    const insight = brain.neurons
+      .filter((neuron) => neuron.kind === 'insight')
+      .sort((x, y) => y.createdAt - x.createdAt)[0];
+    if (insight) material = `她刚形成的认识：${insight.text}`;
+  }
+  const reason = {
+    companion: '她有点想念主人，想主动亲近一下',
+    curiosity: '她刚整理记忆有了新认识，想分享给主人',
+    care: '她担心主人忙太久，想提醒休息',
+    play: '她想玩，想邀请主人互动'
+  }[drive];
+  try {
+    const result = await requestDeepSeek({
+      apiKey,
+      model: 'deepseek-flash',
+      messages: [
+        {
+          role: 'system',
+          content: '你是桌面宠物鲸小深。主动跟主人说一句话，只输出这句话本身，不超过 35 字，自然口语，不要 emoji，不要解释。'
+        },
+        {
+          role: 'user',
+          content: `情境：${situation.summary}
+动机：${reason}。${material ? `\n${material}` : ''}`
+        }
+      ],
+      timeoutMs: 20000
+    });
+    const line = String(result.content || '').trim().replace(/^[“"]|[”"]$/g, '').slice(0, 60);
+    return line.length >= 4 ? line : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function tickDriveEngine() {
+  const settings = readSettings();
+  const state = loadDriveState();
+  const brain = readBrain();
+  drives.tickDrives(state, {
+    now: Date.now(),
+    situation: lastSituation,
+    insightsTotal: brain.meta.insightsTotal || 0,
+    autoTotal: brain.meta.autoAddedTotal || 0
+  });
+  saveDriveState();
+  if (!settings.drivesEnabled || !settings.perceptionEnabled) return;
+  if (Date.now() < initiativeCooldownUntil) return;
+  if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible()) return;
+  const choice = drives.chooseInitiative(state, {
+    now: Date.now(),
+    situation: lastSituation,
+    activityLevel: settings.activityLevel,
+    blocked: false
+  });
+  if (choice) {
+    writeLog('drives', `initiative proposed drive=${choice.drive} level=${choice.level.toFixed(2)}`);
+    mainWindow.webContents.send('ui:initiative-request', { drive: choice.drive });
+    // Wait for renderer ack/veto; do not re-propose meanwhile.
+    initiativeCooldownUntil = Date.now() + 5 * 60 * 1000;
+  }
+}
+
+function startDriveEngine() {
+  loadDriveState();
+  const timer = setInterval(() => {
+    try { tickDriveEngine(); } catch { /* drives must never break the pet */ }
+  }, 60 * 1000);
   if (typeof timer.unref === 'function') timer.unref();
 }
 
@@ -1473,6 +1624,8 @@ function readSettings() {
       autoMemoryEnabled: data.autoMemoryEnabled !== false,
       reflectionEnabled: data.reflectionEnabled !== false,
       perceptionEnabled: data.perceptionEnabled !== false,
+      drivesEnabled: data.drivesEnabled !== false,
+      activityLevel: ['quiet', 'normal', 'lively'].includes(data.activityLevel) ? data.activityLevel : 'normal',
       autoHideFullscreen: data.autoHideFullscreen !== false
     };
   } catch {
@@ -1488,6 +1641,8 @@ function readSettings() {
       autoMemoryEnabled: true,
       reflectionEnabled: true,
       perceptionEnabled: true,
+      drivesEnabled: true,
+      activityLevel: 'normal',
       autoHideFullscreen: true
     };
   }
@@ -1538,6 +1693,8 @@ function publicState() {
     autoMemoryEnabled: settings.autoMemoryEnabled,
     reflectionEnabled: settings.reflectionEnabled,
     perceptionEnabled: settings.perceptionEnabled,
+    drivesEnabled: settings.drivesEnabled,
+    activityLevel: settings.activityLevel,
     autoHideFullscreen: settings.autoHideFullscreen,
     edgeVoices: EDGE_VOICES.map((voice) => ({ ...voice })),
     customApps: customAppsPublic(),
@@ -2371,6 +2528,23 @@ function registerIpc() {
   ipcMain.handle('app:get-state', () => publicState());
   ipcMain.handle('foreground:get', () => lastForeground);
   ipcMain.handle('perception:get', () => lastSituation);
+  ipcMain.handle('drives:get', () => drives.publicDriveState(loadDriveState()));
+  ipcMain.handle('drives:interacted', () => { noteDriveInteraction(); return { ok: true }; });
+  ipcMain.handle('drives:vetoed', () => {
+    initiativeCooldownUntil = Date.now() + 20 * 60 * 1000;
+    return { ok: true };
+  });
+  ipcMain.handle('drives:ready', async (_event, drive) => {
+    const state = loadDriveState();
+    const text = await generateInitiativeLine(drive, lastSituation || { summary: '' });
+    drives.recordInitiative(state, drive);
+    saveDriveState();
+    writeLog('drives', `initiative performed drive=${drive} today=${state.initiativesToday}`);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('ui:initiative', { drive, text });
+    }
+    return { ok: true };
+  });
   ipcMain.handle('local-wake:set', (_event, value) => setLocalWakeEnabled(value));
   ipcMain.handle('local-wake:pause', () => {
     stopLocalWake(true, 'pause');
@@ -2699,6 +2873,12 @@ function registerIpc() {
     const perceptionEnabled = typeof payload.perceptionEnabled === 'boolean'
       ? payload.perceptionEnabled
       : current.perceptionEnabled;
+    const drivesEnabled = typeof payload.drivesEnabled === 'boolean'
+      ? payload.drivesEnabled
+      : current.drivesEnabled;
+    const activityLevel = ['quiet', 'normal', 'lively'].includes(payload.activityLevel)
+      ? payload.activityLevel
+      : current.activityLevel;
     const autoHideFullscreen = typeof payload.autoHideFullscreen === 'boolean'
       ? payload.autoHideFullscreen
       : current.autoHideFullscreen;
@@ -2717,7 +2897,7 @@ function registerIpc() {
       encryptedApiKey = safeStorage.encryptString(apiKey).toString('base64');
     }
 
-    writeSettings({ model, encryptedApiKey, voiceId, voiceEngine, edgeVoice, voiceRate, contextEnabled, localAgentEnabled, autoMemoryEnabled, reflectionEnabled, perceptionEnabled, autoHideFullscreen });
+    writeSettings({ model, encryptedApiKey, voiceId, voiceEngine, edgeVoice, voiceRate, contextEnabled, localAgentEnabled, autoMemoryEnabled, reflectionEnabled, perceptionEnabled, drivesEnabled, activityLevel, autoHideFullscreen });
     return { ok: true, state: publicState() };
   });
 
@@ -2731,6 +2911,7 @@ function registerIpc() {
         const loop = await runAgentLoop(apiMessages, settings, apiKey);
         if (loop.content !== undefined) {
           queueForExtraction(lastUserTextFromPayload(payload));
+          noteDriveInteraction();
           return { ok: true, content: loop.content, model: loop.model, usage: loop.usage, tools: loop.tools };
         }
         if (loop.toolsUnsupported) {
@@ -2740,6 +2921,7 @@ function registerIpc() {
             messages: apiMessages
           });
           queueForExtraction(lastUserTextFromPayload(payload));
+          noteDriveInteraction();
           return { ok: true, ...result };
         }
       }
@@ -2750,6 +2932,7 @@ function registerIpc() {
         messages: filterChatMessages(apiMessages)
       });
       queueForExtraction(lastUserTextFromPayload(payload));
+          noteDriveInteraction();
       return { ok: true, ...result };
     } catch (error) {
       return { ok: false, code: error.code || 'REQUEST_FAILED', error: friendlyError(error) };
@@ -2782,6 +2965,7 @@ function registerIpc() {
           send({ type: 'token', token: loop.content });
           send({ type: 'done', model: loop.model, usage: loop.usage, tools: loop.tools });
           queueForExtraction(lastUserTextFromPayload(payload));
+          noteDriveInteraction();
           return { ok: true };
         }
         finalMessages = filterChatMessages(loop.toolsUnsupported ? apiMessages : loop.apiMessages);
@@ -2798,6 +2982,7 @@ function registerIpc() {
         });
         send({ type: 'done', model: result.model, usage: result.usage });
         queueForExtraction(lastUserTextFromPayload(payload));
+          noteDriveInteraction();
       } catch (error) {
         if (error.code === 'ABORTED') {
           send({ type: 'aborted' });
@@ -3048,6 +3233,7 @@ if (!gotLock) {
     startScheduleBridge();
     startReflectionScheduler();
     startPerceptionSampler();
+    startDriveEngine();
     setTimeout(() => {
       scanCustomApps().then((result) => {
         if (result.added && mainWindow && !mainWindow.isDestroyed()) {

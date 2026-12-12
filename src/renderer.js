@@ -103,6 +103,9 @@ const elements = {
   perceptionEnabled: byId('perceptionEnabled'),
   perceptionStatus: byId('perceptionStatus'),
   perceptionPill: byId('perceptionPill'),
+  drivesEnabled: byId('drivesEnabled'),
+  activityLevel: byId('activityLevel'),
+  drivesStatus: byId('drivesStatus'),
   reflectNow: byId('reflectNow'),
   memoryInput: byId('memoryInput'),
   addMemory: byId('addMemory'),
@@ -125,7 +128,7 @@ const persona = window.pet.getPersona();
 const SECRETARY = persona.secretary || {};
 const conversation = [];
 let agentTasks = [];
-let appState = { alwaysOnTop: true, hasApiKey: false, model: 'deepseek-flash', voiceId: 'stella', voiceEngine: 'edge', edgeVoice: 'zh-CN-XiaoxiaoNeural', voiceRate: '1.0', contextEnabled: true, localAgentEnabled: true, autoMemoryEnabled: true, reflectionEnabled: true, perceptionEnabled: true, autoHideFullscreen: true, foreground: { app: '', title: '' }, edgeVoices: [], customApps: [], models: [], voices: [] };
+let appState = { alwaysOnTop: true, hasApiKey: false, model: 'deepseek-flash', voiceId: 'stella', voiceEngine: 'edge', edgeVoice: 'zh-CN-XiaoxiaoNeural', voiceRate: '1.0', contextEnabled: true, localAgentEnabled: true, autoMemoryEnabled: true, reflectionEnabled: true, perceptionEnabled: true, drivesEnabled: true, activityLevel: 'normal', autoHideFullscreen: true, foreground: { app: '', title: '' }, edgeVoices: [], customApps: [], models: [], voices: [] };
 let busy = false;
 let typingElement = null;
 let speechTimer = null;
@@ -1465,6 +1468,45 @@ function notePerception(situation) {
   if (!situation || !situation.quiet) flushDeferredReminders();
 }
 
+function refreshDrivesStatus() {
+  if (!elements.drivesStatus || !window.pet.getDrives) return;
+  window.pet.getDrives().then((state) => {
+    if (!state) return;
+    elements.drivesStatus.textContent = appState.drivesEnabled === false
+      ? '她的需求：已关闭'
+      : `她的需求：陪伴 ${state.companion}% · 好奇 ${state.curiosity}% · 关心 ${state.care}% · 玩耍 ${state.play}% · 今日主动 ${state.initiativesToday} 次`;
+  }).catch(() => {});
+}
+
+function initiativeBlocked() {
+  return sleeping || dragging || petting || document.hidden || isPanelOpen()
+    || Boolean(focusEndsAt) || Boolean(perceptionSituation?.quiet)
+    || Boolean(perceptionSituation?.away);
+}
+
+function performInitiative(initiative) {
+  if (!initiative || initiativeBlocked()) return;
+  showSpeech(initiative.text, 7000);
+  if (initiative.drive === 'care' || initiative.drive === 'play') {
+    playSprayAction();
+  } else if (initiative.drive === 'companion') {
+    bounce();
+    enterWalk('auto', 8000);
+  } else {
+    bounce();
+    showEmote('♪');
+  }
+  refreshDrivesStatus();
+}
+
+let lastDriveInteractionSentAt = 0;
+function noteDriveInteraction() {
+  if (!window.pet.noteDriveInteraction) return;
+  if (Date.now() - lastDriveInteractionSentAt < 30000) return;
+  lastDriveInteractionSentAt = Date.now();
+  window.pet.noteDriveInteraction().catch(() => {});
+}
+
 const PRODUCTIVE_APPS = new Set([
   'Code', 'Visual Studio Code', 'WINWORD', 'EXCEL', 'POWERPNT',
   'ksolaunch', 'Obsidian', 'chrome', 'Google Chrome', 'msedge',
@@ -1644,6 +1686,8 @@ function updateState(nextState) {
   if (elements.autoMemoryEnabled) elements.autoMemoryEnabled.checked = appState.autoMemoryEnabled !== false;
   if (elements.reflectionEnabled) elements.reflectionEnabled.checked = appState.reflectionEnabled !== false;
   if (elements.perceptionEnabled) elements.perceptionEnabled.checked = appState.perceptionEnabled !== false;
+  if (elements.drivesEnabled) elements.drivesEnabled.checked = appState.drivesEnabled !== false;
+  if (elements.activityLevel) elements.activityLevel.value = appState.activityLevel || 'normal';
   updateForegroundUI();
   populateVoiceOptions();
   renderCustomApps();
@@ -1791,6 +1835,7 @@ function toggleChat() {
 
 async function showSettings(from = 'pet') {
   clearTimeout(onboardTimer);
+  refreshDrivesStatus();
   hidePetToolbarNow();
   await ensureWindowExpanded();
   if (sleeping) wakeUp(true);
@@ -1832,6 +1877,8 @@ async function showSettings(from = 'pet') {
   if (elements.autoMemoryEnabled) elements.autoMemoryEnabled.checked = appState.autoMemoryEnabled !== false;
   if (elements.reflectionEnabled) elements.reflectionEnabled.checked = appState.reflectionEnabled !== false;
   if (elements.perceptionEnabled) elements.perceptionEnabled.checked = appState.perceptionEnabled !== false;
+  if (elements.drivesEnabled) elements.drivesEnabled.checked = appState.drivesEnabled !== false;
+  if (elements.activityLevel) elements.activityLevel.value = appState.activityLevel || 'normal';
   updateForegroundUI();
   renderCustomApps();
   renderMemory();
@@ -4495,6 +4542,7 @@ function createClickParticles() {
 }
 
 function interactWithPet(event) {
+  noteDriveInteraction();
   if (suppressClick || dragging || petting) return;
   clearTimeout(onboardTimer);
   if (!elements.deskPanel.classList.contains('is-hidden')) closeDesk();
@@ -4841,6 +4889,8 @@ elements.saveSettings.addEventListener('click', async () => {
     autoMemoryEnabled: elements.autoMemoryEnabled ? elements.autoMemoryEnabled.checked : appState.autoMemoryEnabled !== false,
     reflectionEnabled: elements.reflectionEnabled ? elements.reflectionEnabled.checked : appState.reflectionEnabled !== false,
     perceptionEnabled: elements.perceptionEnabled ? elements.perceptionEnabled.checked : appState.perceptionEnabled !== false,
+    drivesEnabled: elements.drivesEnabled ? elements.drivesEnabled.checked : appState.drivesEnabled !== false,
+    activityLevel: elements.activityLevel ? elements.activityLevel.value : (appState.activityLevel || 'normal'),
     autoHideFullscreen: elements.autoHideFullscreen.checked
   });
   elements.saveSettings.disabled = false;
@@ -5281,6 +5331,48 @@ if (elements.perceptionEnabled) {
   });
 }
 
+async function saveDriveSettings(message) {
+  const result = await window.pet.saveSettings({
+    model: appState.model,
+    voiceId: elements.voiceSelect.value,
+    voiceEngine: elements.voiceEngine.value,
+    edgeVoice: elements.edgeVoice.value,
+    voiceRate: elements.voiceRate.value,
+    contextEnabled: elements.contextEnabled.checked,
+    localAgentEnabled: elements.localAgentEnabled.checked,
+    autoMemoryEnabled: appState.autoMemoryEnabled,
+    reflectionEnabled: appState.reflectionEnabled,
+    perceptionEnabled: appState.perceptionEnabled,
+    drivesEnabled: appState.drivesEnabled,
+    activityLevel: appState.activityLevel
+  });
+  if (result.ok) {
+    updateState(result.state);
+    elements.settingsMessage.textContent = message;
+    refreshDrivesStatus();
+  } else {
+    elements.settingsMessage.textContent = result.error;
+    elements.settingsMessage.classList.add('error');
+  }
+}
+
+if (elements.drivesEnabled) {
+  elements.drivesEnabled.addEventListener('change', () => {
+    appState.drivesEnabled = elements.drivesEnabled.checked;
+    saveDriveSettings(appState.drivesEnabled
+      ? '内在驱动已开启，她会偶尔主动找你。'
+      : '内在驱动已关闭，她只会在你找她时回应。');
+  });
+}
+
+if (elements.activityLevel) {
+  elements.activityLevel.addEventListener('change', () => {
+    appState.activityLevel = elements.activityLevel.value;
+    const label = { quiet: '安静', normal: '适中', lively: '活泼' }[appState.activityLevel] || '适中';
+    saveDriveSettings(`活跃度已设为${label}。`);
+  });
+}
+
 if (elements.reflectNow) {
   elements.reflectNow.addEventListener('click', async () => {
     elements.reflectNow.disabled = true;
@@ -5671,6 +5763,18 @@ async function initialize() {
   window.pet.onForeground((foreground) => noteForeground(foreground));
   if (window.pet.onPerception) window.pet.onPerception((situation) => notePerception(situation));
   if (window.pet.getPerception) window.pet.getPerception().then((situation) => notePerception(situation)).catch(() => {});
+  if (window.pet.onInitiativeRequest) {
+    window.pet.onInitiativeRequest((request) => {
+      if (!request?.drive) return;
+      if (initiativeBlocked()) {
+        window.pet.driveVetoed().catch(() => {});
+      } else {
+        window.pet.driveReady(request.drive).catch(() => {});
+      }
+    });
+  }
+  if (window.pet.onInitiative) window.pet.onInitiative((initiative) => performInitiative(initiative));
+  refreshDrivesStatus();
   window.pet.getForeground().then((foreground) => noteForeground(foreground)).catch(() => {});
   window.pet.onAgentStatus((status) => applyAgentStatus(status));
   window.pet.onAppsUpdated((apps) => {
