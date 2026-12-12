@@ -140,6 +140,7 @@ let typingElement = null;
 let speechTimer = null;
 let speechPersistent = false;
 let activeScheduleReminder = null;
+let scheduleAutoHideTimer = null;
 let pointerStart = null;
 let dragMoved = false;
 let suppressClick = false;
@@ -181,6 +182,9 @@ const DEFAULT_LIFE = {
 let life = loadLife();
 let mode = 'work';
 let sleeping = false;
+let sleepStartedAt = 0;
+let thinkingTimer = null;
+let thinkingActive = false;
 let dragging = false;
 let petting = false;
 let focusEndsAt = 0;
@@ -543,6 +547,7 @@ function addMessage(role, content, options = {}) {
 
 function showTyping() {
   removeTyping();
+  startThinking();
   typingElement = document.createElement('article');
   typingElement.className = 'message assistant';
   const bubble = document.createElement('div');
@@ -557,6 +562,7 @@ function showTyping() {
 }
 
 function removeTyping() {
+  stopThinking();
   if (typingElement) typingElement.remove();
   typingElement = null;
 }
@@ -1648,6 +1654,9 @@ function displayScheduleReminder(reminder) {
   speechPersistent = true;
   activeScheduleReminder = reminder;
   elements.scheduleActions.classList.remove('is-hidden');
+  // 10 秒后自动收起，不用一直占着桌面
+  clearTimeout(scheduleAutoHideTimer);
+  scheduleAutoHideTimer = setTimeout(() => hideSpeechBubble(), 10000);
   window.pet.ackScheduleReminder(reminder.id).catch(() => {});
   elements.petCharacter.classList.add('excited');
   setTimeout(() => elements.petCharacter.classList.remove('excited'), 700);
@@ -1714,6 +1723,9 @@ function applyPetState(previous) {
       showEmote('?');
     }
   }
+
+  if (agent === 'thinking') startThinking();
+  else if (previous.agent === 'thinking') stopThinking();
 
   if (agent === 'working') startWorkingAnimation();
   else stopWorkingAnimation();
@@ -2736,7 +2748,10 @@ async function streamChatReply() {
   const unsubscribe = window.pet.onChatStream((event) => {
     if (!event || typeof event !== 'object') return;
     if (event.type === 'token') {
-      if (!fullText) setQuickStatus('');
+      if (!fullText) {
+        setQuickStatus('');
+        stopThinking(); // 开始说话了，思考动作收起
+      }
       fullText += event.token;
       if (bubble) bubble.textContent = fullText;
       const combined = rest + event.token;
@@ -2890,6 +2905,7 @@ async function askFromQuick(text, options = {}) {
   quickBusy = true;
   setQuickBusy(true);
   setQuickStatus('正在想…');
+  startThinking();
   lastInteraction = Date.now();
 
   try {
@@ -2926,6 +2942,7 @@ async function askFromQuick(text, options = {}) {
     addMessage('assistant', `连接没成功：${error.message || '请检查网络。'}`, { record: false });
     setQuickStatus('连接没成功，检查一下网络。', 'error');
   } finally {
+    stopThinking();
     busy = false;
     setBusy(false);
     setQuickBusy(false);
@@ -3303,6 +3320,7 @@ async function transcribeAndAsk(audioBase64) {
   quickBusy = true;
   setQuickBusy(true);
   setQuickStatus('识别中…');
+  startThinking();
   try {
     const result = await window.pet.transcribe(audioBase64);
     if (!result.ok) {
@@ -3320,6 +3338,7 @@ async function transcribeAndAsk(audioBase64) {
   } catch {
     setQuickStatus('识别失败，再试一次？', 'error');
   } finally {
+    stopThinking();
     quickBusy = false;
     setQuickBusy(false);
     if (continuousVoiceActive) scheduleContinuousAfterReply();
@@ -4089,6 +4108,8 @@ function goToSleep(silent = false) {
   if (sleeping || focusEndsAt) return;
   if (continuousVoiceActive) stopContinuousVoice('sleep');
   sleeping = true;
+  sleepStartedAt = Date.now();
+  stopThinking();
   stopWorkingAnimation();
   exitWalk();
   clearIdleAction();
@@ -4096,19 +4117,38 @@ function goToSleep(silent = false) {
   elements.petCharacter.classList.add('sleeping');
   setMode('sleep');
   resetGaze();
-  playPetAnimation('sleep', { hold: true });
+  // 先打个哈欠再进入睡觉循环；哈欠中途被叫醒则 wakeUp 接管
+  const yawning = playPetAnimation('yawn', {
+    onDone: () => {
+      if (sleeping) playPetAnimation('sleep', { hold: true });
+    }
+  });
+  if (!yawning) playPetAnimation('sleep', { hold: true });
   if (!silent) showSpeech(line('sleep'), 2800);
 }
 
 function wakeUp(silent = false) {
   if (!sleeping) return;
+  const sleptMs = Date.now() - sleepStartedAt;
   sleeping = false;
   elements.petCharacter.classList.remove('sleeping');
-  stopPetAnimation();
+  stopPetAnimation(false);
   setMode(computeMode());
   lastInteraction = Date.now();
-  scheduleIdleAction(2600);
-  startWorkingAnimation();
+  // 睡够一会儿被叫醒，先伸个懒腰；刚睡下就被戳醒/系统静默唤醒不伸，
+  // 免得 toggling 时每次都等三秒
+  if (!silent && sleptMs > 20000 && !document.hidden &&
+      playPetAnimation('stretch', {
+        onDone: () => {
+          scheduleIdleAction(2600);
+          startWorkingAnimation();
+        }
+      })) {
+    // stretch 播完后由 onDone 收尾
+  } else {
+    scheduleIdleAction(2600);
+    startWorkingAnimation();
+  }
   if (!silent) showSpeech(line('wake'), 3200);
 }
 
@@ -4365,7 +4405,13 @@ const PET_ANIMATIONS = {
   spray: { src: '../assets/anim-v0.1/spray_transparent.webm', loop: false, playMs: 5750, scale: 1.297 },
   // poke/walk 素材画布 408x541，scale 按脚底锚点对齐 sleep/spray 的落点算出
   poke: { src: '../assets/anim-v0.1/poke_transparent.webm', loop: false, playMs: 1920, scale: 1.29 },
-  walk: { src: '../assets/anim-v0.1/walk_transparent.webm', loop: true, playMs: 840, scale: 1.27 }
+  walk: { src: '../assets/anim-v0.1/walk_transparent.webm', loop: true, playMs: 840, scale: 1.27 },
+  // 状态外观四件套：与 sleep 同画布几何（脚底 0.881、身高占比一致），
+  // 故 scale 同 sleep。thinking/picked 是往返循环，yawn/stretch 一次性。
+  thinking: { src: '../assets/anim-v0.1/thinking_transparent.webm', loop: true, playMs: 3920, scale: 1.305 },
+  yawn: { src: '../assets/anim-v0.1/yawn_transparent.webm', loop: false, playMs: 3420, scale: 1.305 },
+  stretch: { src: '../assets/anim-v0.1/stretch_transparent.webm', loop: false, playMs: 3080, scale: 1.305 },
+  picked: { src: '../assets/anim-v0.1/picked_transparent.webm', loop: true, playMs: 3250, scale: 1.305 }
 };
 
 // 预加载全部动作视频，切换时不卡在解码上
@@ -4397,6 +4443,7 @@ function playPetAnimation(name, options = {}) {
   elements.petImage.classList.add('is-hidden');
   elements.petCharacter.classList.add('anim-preview');
   previewAnimation = name;
+  if (name !== 'thinking') thinkingActive = false; // 被别的动作接管
   rebuildHitMask();
   video.play().catch(() => {
     workingAnimationActive = false;
@@ -4520,6 +4567,31 @@ function playOneShot(name) {
     walkTimer = setInterval(walkTick, WALK_TICK_MS);
   }
   return started;
+}
+
+/* ---------------- 状态外观：思考 ----------------
+   等 LLM 回复（聊天/快捷/语音流式首 token 前）和 Agent thinking 时，
+   她托着下巴冒泡泡。延迟 450ms 才进，避免本地秒回时闪一下；
+   睡觉/拖拽/走路/被戳等更高优先级状态不打断，伸懒腰可以被思考接管。 */
+function startThinking() {
+  if (thinkingActive || thinkingTimer) return;
+  thinkingTimer = setTimeout(() => {
+    thinkingTimer = null;
+    if (sleeping || dragging || petting || walking || document.hidden) return;
+    if (previewAnimation && previewAnimation !== 'stretch') return;
+    thinkingActive = playPetAnimation('thinking', { hold: true });
+  }, 450);
+}
+
+function stopThinking() {
+  clearTimeout(thinkingTimer);
+  thinkingTimer = null;
+  if (!thinkingActive) return;
+  thinkingActive = false;
+  if (previewAnimation === 'thinking') {
+    stopPetAnimation(false);
+    scheduleIdleAction(5000);
+  }
 }
 
 function canIdleAction() {
@@ -4720,6 +4792,11 @@ function startDrag(event) {
     setTimeout(() => { suppressClick = false; }, 220);
     return;
   }
+  // 思考/伸懒腰中直接拎走：收起状态动作，继续走拖拽流程
+  if (previewAnimation === 'thinking' || previewAnimation === 'stretch') {
+    stopThinking();
+    if (previewAnimation === 'stretch') stopPetAnimation(false);
+  }
   // 被戳/走路中允许点击穿透：连戳可以重播反应，走路中点她先停下被戳
   if (previewAnimation && previewAnimation !== 'poke' && previewAnimation !== 'walk') {
     if (workingAnimationActive) stopWorkingAnimation();
@@ -4763,9 +4840,11 @@ function moveDrag(event) {
   if (dragMoved) {
     if (!dragging) {
       dragging = true;
+      stopThinking();
       stopWorkingAnimation();
       exitWalk();
-      if (previewAnimation === 'poke') stopPetAnimation(false);
+      // 被拎起来：悬空蹬腿挣扎，拖拽期间循环；CSS 的 dragging 倾斜叠加
+      playPetAnimation('picked', { hold: true });
       window.pet.dragStart();
     }
     elements.petCharacter.classList.add('dragging');
@@ -4787,6 +4866,7 @@ function finishDrag(event) {
   dragging = false;
   petting = false;
   elements.petCharacter.classList.remove('dragging', 'petting');
+  if (previewAnimation === 'picked') stopPetAnimation(false);
   resetGaze();
   startWorkingAnimation();
 
