@@ -4,6 +4,8 @@ const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
 const { SYSTEM_PROMPT } = require('./persona');
+const neuronMemory = require('./neuron-memory');
+const memoryExtractor = require('./memory-extractor');
 const { MODELS, requestDeepSeek, requestDeepSeekStream, requestDeepSeekMessage, friendlyError } = require('./deepseek');
 
 const WINDOW_WIDTH = 440;
@@ -293,24 +295,143 @@ function stopReminderScheduler() {
   reminderTimers.clear();
 }
 
-function readMemory() {
+// Neuron memory: facts are neurons joined by synapses (see
+// neuron-memory.js). The old flat { facts: [...] } file migrates in place
+// on first read; the new file keeps a facts mirror for older builds.
+function readBrain() {
+  let raw = null;
   try {
-    const data = JSON.parse(fs.readFileSync(memoryPath(), 'utf8'));
-    if (!Array.isArray(data?.facts)) return [];
-    return data.facts
-      .filter((fact) => typeof fact === 'string' && fact.trim())
-      .map((fact) => fact.trim().slice(0, 200))
-      .slice(0, 30);
+    raw = JSON.parse(fs.readFileSync(memoryPath(), 'utf8'));
   } catch {
-    return [];
+    return neuronMemory.createBrain();
   }
+  const brain = neuronMemory.normalizeBrain(raw);
+  neuronMemory.applyDecay(brain);
+  if (raw?.version !== 2 && brain.neurons.length) {
+    try {
+      writeBrain(brain);
+    } catch {
+      // migration persists on the next successful write instead
+    }
+  }
+  return brain;
 }
 
-function writeMemory(facts) {
-  fs.writeFileSync(memoryPath(), JSON.stringify({ facts: facts.slice(0, 30) }, null, 2), {
+function writeBrain(brain) {
+  fs.writeFileSync(memoryPath(), JSON.stringify(neuronMemory.serializeBrain(brain), null, 2), {
     encoding: 'utf8',
     mode: 0o600
   });
+}
+
+function readMemory() {
+  return neuronMemory.listFacts(readBrain());
+}
+
+// Balanced auto-extraction: user messages that pass the local gate are
+// queued and extracted in batches (6 messages, or 2 idle minutes) with
+// one small deepseek-flash request, capped at 30 calls a day. Runs
+// after the reply, never blocks chat, and stays silent — new memories
+// simply appear in the settings graph marked as auto.
+const EXTRACTION_BATCH_SIZE = 6;
+const EXTRACTION_IDLE_MS = 2 * 60 * 1000;
+const EXTRACTION_DAILY_CAP = 30;
+let extractionQueue = [];
+let extractionTimer = null;
+let extractionRunning = false;
+
+function lastUserTextFromPayload(payload) {
+  const messages = Array.isArray(payload) ? payload : payload?.messages;
+  if (!Array.isArray(messages)) return '';
+  const last = [...messages].reverse().find((message) => message?.role === 'user');
+  return typeof last?.content === 'string' ? last.content.trim() : '';
+}
+
+function queueForExtraction(text) {
+  try {
+    if (!readSettings().autoMemoryEnabled) return;
+    if (!memoryExtractor.shouldConsider(text)) return;
+    if (extractionQueue.includes(text)) return;
+    extractionQueue.push(text.slice(0, 500));
+    if (extractionQueue.length > 20) extractionQueue = extractionQueue.slice(-20);
+    if (extractionTimer) clearTimeout(extractionTimer);
+    const delay = extractionQueue.length >= EXTRACTION_BATCH_SIZE ? 5000 : EXTRACTION_IDLE_MS;
+    extractionTimer = setTimeout(() => {
+      extractionTimer = null;
+      flushExtractionQueue().catch(() => {});
+    }, delay);
+    if (typeof extractionTimer.unref === 'function') extractionTimer.unref();
+  } catch {
+    // extraction must never break chat
+  }
+}
+
+async function flushExtractionQueue() {
+  if (extractionRunning || !extractionQueue.length) return;
+  if (!readSettings().autoMemoryEnabled) {
+    extractionQueue = [];
+    return;
+  }
+  const apiKey = getApiKey();
+  if (!apiKey) {
+    extractionQueue = [];
+    return;
+  }
+  const brain = readBrain();
+  const today = new Date().toISOString().slice(0, 10);
+  if (brain.meta.extractionDay !== today) {
+    brain.meta.extractionDay = today;
+    brain.meta.extractionCallsToday = 0;
+  }
+  if (brain.meta.extractionCallsToday >= EXTRACTION_DAILY_CAP) {
+    writeLog('memory', `auto-extraction daily cap reached (${EXTRACTION_DAILY_CAP}), dropping ${extractionQueue.length} queued`);
+    extractionQueue = [];
+    try { writeBrain(brain); } catch { /* ignore */ }
+    return;
+  }
+  const batch = extractionQueue.splice(0, 10);
+  extractionRunning = true;
+  brain.meta.extractionCallsToday += 1;
+  brain.meta.extractionCallsTotal += 1;
+  brain.meta.lastExtractionAt = Date.now();
+  try {
+    const result = await requestDeepSeek({
+      apiKey,
+      model: 'deepseek-flash',
+      messages: memoryExtractor.buildExtractionMessages(batch, neuronMemory.listFacts(brain)),
+      timeoutMs: 30000
+    });
+    const candidates = memoryExtractor.parseExtraction(result.content);
+    let added = 0;
+    for (const candidate of candidates) {
+      const outcome = neuronMemory.addMemory(brain, candidate.text, {
+        source: 'auto',
+        kind: candidate.kind,
+        strength: candidate.kind === 'core' ? 0.75 : 0.5
+      });
+      if (outcome.ok && outcome.created) added += 1;
+    }
+    brain.meta.autoAddedTotal += added;
+    writeBrain(brain);
+    writeLog('memory', `auto-extraction batch=${batch.length} candidates=${candidates.length} added=${added} callsToday=${brain.meta.extractionCallsToday}`);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('ui:memory-updated', neuronMemory.publicState(brain));
+    }
+  } catch (error) {
+    // Drop the batch instead of retrying: a failed extraction is not
+    // worth extra API calls. The call still counts toward the cap.
+    try { writeBrain(brain); } catch { /* ignore */ }
+    writeLog('memory', `auto-extraction failed: ${friendlyError(error)}`);
+  } finally {
+    extractionRunning = false;
+    if (extractionQueue.length >= EXTRACTION_BATCH_SIZE) {
+      extractionTimer = setTimeout(() => {
+        extractionTimer = null;
+        flushExtractionQueue().catch(() => {});
+      }, 5000);
+      if (typeof extractionTimer.unref === 'function') extractionTimer.unref();
+    }
+  }
 }
 
 const AGENT_TOOLS = [
@@ -608,12 +729,11 @@ async function runAgentTool(name, args, options = {}) {
     case 'remember': {
       const fact = typeof args?.fact === 'string' ? args.fact.trim().slice(0, 200) : '';
       if (!fact) return { ok: false, error: '记忆内容为空。' };
-      const facts = readMemory();
-      if (!facts.includes(fact) && facts.length < 30) {
-        facts.push(fact);
-        writeMemory(facts);
-      }
-      return { ok: true, facts };
+      const brain = readBrain();
+      const result = neuronMemory.addMemory(brain, fact, { source: 'tool' });
+      if (!result.ok) return result;
+      writeBrain(brain);
+      return { ok: true, facts: neuronMemory.listFacts(brain), merged: result.merged };
     }
     case 'get_context':
       return { ok: true, foreground: lastForeground };
@@ -1261,6 +1381,7 @@ function readSettings() {
       voiceRate: VOICE_RATES.includes(String(data.voiceRate)) ? String(data.voiceRate) : '1.0',
       contextEnabled: data.contextEnabled !== false,
       localAgentEnabled: data.localAgentEnabled !== false,
+      autoMemoryEnabled: data.autoMemoryEnabled !== false,
       autoHideFullscreen: data.autoHideFullscreen !== false
     };
   } catch {
@@ -1273,6 +1394,7 @@ function readSettings() {
       voiceRate: '1.0',
       contextEnabled: true,
       localAgentEnabled: true,
+      autoMemoryEnabled: true,
       autoHideFullscreen: true
     };
   }
@@ -1320,6 +1442,7 @@ function publicState() {
     voiceRate: settings.voiceRate,
     contextEnabled: settings.contextEnabled,
     localAgentEnabled: settings.localAgentEnabled,
+    autoMemoryEnabled: settings.autoMemoryEnabled,
     autoHideFullscreen: settings.autoHideFullscreen,
     edgeVoices: EDGE_VOICES.map((voice) => ({ ...voice })),
     customApps: customAppsPublic(),
@@ -2029,13 +2152,30 @@ async function speakWithEdge(text, voiceId, rate) {
 
 function buildChatApiMessages(payload) {
   const settings = readSettings();
-  const memories = readMemory();
+  const brain = readBrain();
   const externalSchedule = readExternalSchedule();
   const sourceMessages = Array.isArray(payload) ? payload : payload?.messages;
   const context = typeof payload?.context === 'string' ? payload.context.slice(0, 2200) : '';
   const cleanMessages = Array.isArray(sourceMessages)
     ? sourceMessages.filter((message) => message && ['user', 'assistant'].includes(message.role)).slice(-12)
     : [];
+  // Spreading-activation recall: only memories this message wakes up (plus
+  // core memories) go into the prompt, instead of the whole list every
+  // time. Recalled neurons and their synapses are reinforced and saved.
+  const lastUserText = [...cleanMessages].reverse().find((message) => message.role === 'user')?.content || '';
+  const asksMemoryList = /记得.*什么|记住了什么|你的记忆|记忆里有/.test(lastUserText);
+  const recalled = asksMemoryList
+    ? neuronMemory.listFacts(brain).slice(0, 12).map((text) => ({ text }))
+    : neuronMemory.recall(brain, lastUserText, { limit: 6 });
+  const recalledTexts = new Set(recalled.map((item) => item.text));
+  const core = neuronMemory.coreMemories(brain).filter((item) => !recalledTexts.has(item.text));
+  if (brain.neurons.length && (recalled.length || core.length)) {
+    try {
+      writeBrain(brain);
+    } catch {
+      // reinforcement is best-effort; chat must not fail over it
+    }
+  }
   const now = new Date().toLocaleString('zh-CN', { hour12: false });
   const systemContent = [
     SYSTEM_PROMPT,
@@ -2043,7 +2183,10 @@ function buildChatApiMessages(payload) {
     settings.contextEnabled && lastForeground.app
       ? `用户当前前台应用：${lastForeground.app}（只知道应用名，不要编造窗口内容）。`
       : '',
-    memories.length ? `用户让你记住的事：\n${memories.map((fact) => `- ${fact}`).join('\n')}` : '',
+    core.length ? `核心记忆（一直记得）：\n${core.map((item) => `- ${item.text}`).join('\n')}` : '',
+    recalled.length
+      ? `这句话唤醒的相关记忆（自然地用，不要逐条复述，也不要说“根据我的记忆”）：\n${recalled.map((item) => `- ${item.text}`).join('\n')}`
+      : '',
     externalSchedule.ok ? externalSchedule.summary : '',
     settings.localAgentEnabled
       ? '你可以使用工具：web_search（搜网页）、list_files/read_file（只能读 Documents/鲸小深）、open_app（白名单应用，需要控制模式）、remember（长期记忆）、get_context（当前前台应用）、set_reminder（定时提醒）。只在需要时调用；不要编造工具结果。'
@@ -2126,25 +2269,26 @@ function registerIpc() {
     const message = typeof payload?.message === 'string' ? payload.message.slice(0, 4000) : '';
     if (message) writeLog(level, message);
   });
-  ipcMain.handle('memory:get', () => readMemory());
+  ipcMain.handle('memory:get', () => neuronMemory.publicState(readBrain()));
   ipcMain.handle('memory:add', (_event, fact) => {
     const text = typeof fact === 'string' ? fact.trim().slice(0, 200) : '';
     if (!text) return { ok: false, error: '记忆内容为空。' };
-    const facts = readMemory();
-    if (facts.includes(text)) return { ok: true, facts };
-    if (facts.length >= 30) return { ok: false, error: '记忆最多 30 条，先删一条。' };
-    facts.push(text);
-    writeMemory(facts);
-    return { ok: true, facts };
+    const brain = readBrain();
+    const result = neuronMemory.addMemory(brain, text, { source: 'manual' });
+    if (!result.ok) return result;
+    writeBrain(brain);
+    return { ok: true, merged: result.merged, ...neuronMemory.publicState(brain) };
   });
-  ipcMain.handle('memory:remove', (_event, fact) => {
-    const facts = readMemory().filter((item) => item !== fact);
-    writeMemory(facts);
-    return { ok: true, facts };
+  ipcMain.handle('memory:remove', (_event, idOrText) => {
+    const brain = readBrain();
+    neuronMemory.removeNeuron(brain, typeof idOrText === 'string' ? idOrText : '');
+    writeBrain(brain);
+    return { ok: true, ...neuronMemory.publicState(brain) };
   });
   ipcMain.handle('memory:clear', () => {
-    writeMemory([]);
-    return { ok: true, facts: [] };
+    const brain = neuronMemory.createBrain();
+    writeBrain(brain);
+    return { ok: true, ...neuronMemory.publicState(brain) };
   });
   ipcMain.handle('reminder:add', (_event, payload) => createReminder(payload || {}));
   ipcMain.handle('agent-task:create', (_event, prompt) => createAgentTask(prompt));
@@ -2428,6 +2572,9 @@ function registerIpc() {
     const localAgentEnabled = typeof payload.localAgentEnabled === 'boolean'
       ? payload.localAgentEnabled
       : current.localAgentEnabled;
+    const autoMemoryEnabled = typeof payload.autoMemoryEnabled === 'boolean'
+      ? payload.autoMemoryEnabled
+      : current.autoMemoryEnabled;
     const autoHideFullscreen = typeof payload.autoHideFullscreen === 'boolean'
       ? payload.autoHideFullscreen
       : current.autoHideFullscreen;
@@ -2446,7 +2593,7 @@ function registerIpc() {
       encryptedApiKey = safeStorage.encryptString(apiKey).toString('base64');
     }
 
-    writeSettings({ model, encryptedApiKey, voiceId, voiceEngine, edgeVoice, voiceRate, contextEnabled, localAgentEnabled, autoHideFullscreen });
+    writeSettings({ model, encryptedApiKey, voiceId, voiceEngine, edgeVoice, voiceRate, contextEnabled, localAgentEnabled, autoMemoryEnabled, autoHideFullscreen });
     return { ok: true, state: publicState() };
   });
 
@@ -2459,6 +2606,7 @@ function registerIpc() {
       if (settings.localAgentEnabled) {
         const loop = await runAgentLoop(apiMessages, settings, apiKey);
         if (loop.content !== undefined) {
+          queueForExtraction(lastUserTextFromPayload(payload));
           return { ok: true, content: loop.content, model: loop.model, usage: loop.usage, tools: loop.tools };
         }
         if (loop.toolsUnsupported) {
@@ -2467,6 +2615,7 @@ function registerIpc() {
             model: settings.model,
             messages: apiMessages
           });
+          queueForExtraction(lastUserTextFromPayload(payload));
           return { ok: true, ...result };
         }
       }
@@ -2476,6 +2625,7 @@ function registerIpc() {
         model: settings.model,
         messages: filterChatMessages(apiMessages)
       });
+      queueForExtraction(lastUserTextFromPayload(payload));
       return { ok: true, ...result };
     } catch (error) {
       return { ok: false, code: error.code || 'REQUEST_FAILED', error: friendlyError(error) };
@@ -2507,6 +2657,7 @@ function registerIpc() {
         if (loop.content !== undefined) {
           send({ type: 'token', token: loop.content });
           send({ type: 'done', model: loop.model, usage: loop.usage, tools: loop.tools });
+          queueForExtraction(lastUserTextFromPayload(payload));
           return { ok: true };
         }
         finalMessages = filterChatMessages(loop.toolsUnsupported ? apiMessages : loop.apiMessages);
@@ -2522,6 +2673,7 @@ function registerIpc() {
           onToken: (token) => send({ type: 'token', token })
         });
         send({ type: 'done', model: result.model, usage: result.usage });
+        queueForExtraction(lastUserTextFromPayload(payload));
       } catch (error) {
         if (error.code === 'ABORTED') {
           send({ type: 'aborted' });

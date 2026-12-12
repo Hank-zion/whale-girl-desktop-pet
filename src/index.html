@@ -190,15 +190,27 @@
         <p class="field-help">Agent 状态文件：%APPDATA%\whale-girl-desktop-pet\agent-state.json</p>
 
         <div class="field-label-row">
-          <span class="field-label">记忆</span>
+          <span class="field-label">神经元记忆</span>
           <button id="clearMemory" class="text-button" type="button">清空</button>
+        </div>
+        <label class="voice-check"><input id="autoMemoryEnabled" type="checkbox"> 聊天自动记事</label>
+        <p class="field-help">随口提到的长期事实会批量提取成记忆（攒几句或闲置两分钟发一次小请求，每天最多 30 次）；敏感信息不会自动记，记错了在下面删掉就行。</p>
+        <p id="memoryStats" class="field-help">—</p>
+        <div id="memoryGraphWrap" class="memory-graph-wrap">
+          <div class="memory-graph-toolbar">
+            <input id="memorySearch" class="memory-search" maxlength="60" placeholder="搜索记忆，回车定位">
+            <button id="memoryExpand" class="text-button" type="button">放大</button>
+          </div>
+          <canvas id="memoryGraph" class="memory-graph"></canvas>
+          <div id="memoryLegend" class="memory-legend"></div>
+          <div id="memoryDetail" class="memory-detail">拖动旋转 · 滚轮缩放 · 点击神经元看它的突触</div>
         </div>
         <div id="memoryList" class="memory-list"></div>
         <div class="memory-form">
           <input id="memoryInput" maxlength="200" placeholder="记住：比如“我每周三晚上健身”">
           <button id="addMemory" class="text-button" type="button">记住</button>
         </div>
-        <p class="field-help">记忆会作为聊天上下文发给模型；最多 30 条，只在本机保存。</p>
+        <p class="field-help">每条记忆是一个神经元，相关的会连成突触：聊到相关话题才唤醒，常用的变牢、久不用的变淡。最多 300 条，只在本机保存，唤醒的那几条会作为聊天上下文发给模型。</p>
 
         <div class="field-label-row">
           <span class="field-label">日志与诊断</span>

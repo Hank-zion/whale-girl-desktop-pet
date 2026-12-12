@@ -91,6 +91,14 @@ const elements = {
   scheduleActions: byId('scheduleActions'),
   localAgentEnabled: byId('localAgentEnabled'),
   memoryList: byId('memoryList'),
+  memoryStats: byId('memoryStats'),
+  memoryGraph: byId('memoryGraph'),
+  memoryGraphWrap: byId('memoryGraphWrap'),
+  memorySearch: byId('memorySearch'),
+  memoryExpand: byId('memoryExpand'),
+  memoryLegend: byId('memoryLegend'),
+  memoryDetail: byId('memoryDetail'),
+  autoMemoryEnabled: byId('autoMemoryEnabled'),
   memoryInput: byId('memoryInput'),
   addMemory: byId('addMemory'),
   clearMemory: byId('clearMemory'),
@@ -112,7 +120,7 @@ const persona = window.pet.getPersona();
 const SECRETARY = persona.secretary || {};
 const conversation = [];
 let agentTasks = [];
-let appState = { alwaysOnTop: true, hasApiKey: false, model: 'deepseek-flash', voiceId: 'stella', voiceEngine: 'edge', edgeVoice: 'zh-CN-XiaoxiaoNeural', voiceRate: '1.0', contextEnabled: true, localAgentEnabled: true, autoHideFullscreen: true, foreground: { app: '', title: '' }, edgeVoices: [], customApps: [], models: [], voices: [] };
+let appState = { alwaysOnTop: true, hasApiKey: false, model: 'deepseek-flash', voiceId: 'stella', voiceEngine: 'edge', edgeVoice: 'zh-CN-XiaoxiaoNeural', voiceRate: '1.0', contextEnabled: true, localAgentEnabled: true, autoMemoryEnabled: true, autoHideFullscreen: true, foreground: { app: '', title: '' }, edgeVoices: [], customApps: [], models: [], voices: [] };
 let busy = false;
 let typingElement = null;
 let speechTimer = null;
@@ -174,7 +182,7 @@ let previewAnimation = '';
 let previewTimer = null;
 let walkSceneTimer = null;
 let clipboardDraft = '';
-let memoryFacts = [];
+let memoryState = { facts: [], neurons: [], synapses: [], stats: { neurons: 0, synapses: 0 } };
 let agentStatusState = null;
 let lastForegroundApp = '';
 let foregroundStartedAt = 0;
@@ -573,44 +581,703 @@ function hideScheduleActions() {
   activeScheduleReminder = null;
 }
 
-function renderMemory() {
-  if (!elements.memoryList) return;
-  elements.memoryList.replaceChildren();
-  if (!memoryFacts.length) {
-    const empty = document.createElement('p');
-    empty.className = 'field-help';
-    empty.textContent = '还没有记忆。可以说“记住：……”或在这里添加。';
-    elements.memoryList.appendChild(empty);
+const MEMORY_KIND_LABELS = {
+  core: '核心',
+  person: '人物',
+  routine: '作息',
+  preference: '喜好',
+  episode: '经历',
+  fact: '事实'
+};
+
+// 低饱和珍珠色系：高级感来自克制，类别只做淡淡的色温区分
+const MEMORY_KIND_COLORS = {
+  core: '#d8c49a',
+  person: '#c9a7b4',
+  routine: '#9db8a6',
+  preference: '#93a9c4',
+  episode: '#a79fc0',
+  fact: '#a8bcc4'
+};
+
+/* 神经元记忆 3D 可视化：手写透视投影 + 力导向布局，无第三方库
+   （CSP 不允许 CDN，Three.js 也没必要）。拖动旋转、滚轮缩放、
+   点击看突触、搜索定位、类别筛选。只在设置面板可见时跑动画帧，
+   面板一关就停，不占待机资源。 */
+const memoryGraph3d = {
+  nodes: new Map(),
+  edges: [],
+  yaw: 0.6,
+  pitch: 0.32,
+  distance: 356,
+  targetYaw: null,
+  targetPitch: null,
+  selectedId: null,
+  hoverId: null,
+  hiddenKinds: new Set(),
+  searchText: '',
+  raf: 0,
+  heat: 0,
+  lastInteract: 0,
+  dragging: false,
+  dragMoved: false,
+  lastX: 0,
+  lastY: 0,
+  yawVel: 0,
+  pitchVel: 0,
+  stars: null,
+  glowSprites: new Map()
+};
+
+function memoryGlowSprite(color) {
+  let sprite = memoryGraph3d.glowSprites.get(color);
+  if (sprite) return sprite;
+  sprite = document.createElement('canvas');
+  sprite.width = 96;
+  sprite.height = 96;
+  const ctx = sprite.getContext('2d');
+  const gradient = ctx.createRadialGradient(48, 48, 2, 48, 48, 48);
+  gradient.addColorStop(0, color);
+  gradient.addColorStop(0.22, `${color}66`);
+  gradient.addColorStop(0.55, `${color}18`);
+  gradient.addColorStop(1, `${color}00`);
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, 96, 96);
+  memoryGraph3d.glowSprites.set(color, sprite);
+  return sprite;
+}
+
+// 把最新记忆同步进 3D 场景：已有神经元保留位置，新来的长在邻居旁
+function syncMemoryGraph() {
+  const neurons = memoryState.neurons || [];
+  const synapses = memoryState.synapses || [];
+  const graph = memoryGraph3d;
+  const seen = new Set();
+  neurons.forEach((neuron, index) => {
+    seen.add(neuron.id);
+    let node = graph.nodes.get(neuron.id);
+    if (!node) {
+      // Fibonacci 球面初始位置，节点多了也不会叠在一起
+      const t = neurons.length <= 1 ? 0.5 : index / (neurons.length - 1);
+      const inclination = Math.acos(1 - 2 * t);
+      const azimuth = index * 2.399963;
+      const radius = Math.min(124, 40 + Math.sqrt(neurons.length) * 9);
+      node = {
+        id: neuron.id,
+        x: radius * Math.sin(inclination) * Math.cos(azimuth),
+        y: radius * Math.cos(inclination) * 0.82,
+        z: radius * Math.sin(inclination) * Math.sin(azimuth),
+        vx: 0, vy: 0, vz: 0,
+        sx: 0, sy: 0, depth: 0, screenRadius: 6, phase: Math.random() * 6.28,
+        neighbors: new Set()
+      };
+      graph.nodes.set(neuron.id, node);
+    }
+    node.text = neuron.text;
+    node.kind = neuron.kind;
+    node.strength = neuron.strength;
+    node.source = neuron.source;
+    node.connections = neuron.connections;
+    node.neighbors = new Set();
+  });
+  for (const id of [...graph.nodes.keys()]) {
+    if (!seen.has(id)) graph.nodes.delete(id);
+  }
+  if (graph.selectedId && !graph.nodes.has(graph.selectedId)) {
+    graph.selectedId = null;
+    updateMemoryDetail();
+  }
+  graph.edges = [];
+  for (const synapse of synapses) {
+    const a = graph.nodes.get(synapse.a);
+    const b = graph.nodes.get(synapse.b);
+    if (!a || !b) continue;
+    const seed = [...`${synapse.a}|${synapse.b}`].reduce((sum, ch) => sum + ch.charCodeAt(0), 0);
+    graph.edges.push({
+      a, b, weight: synapse.weight,
+      bow: (seed % 2 === 0 ? 1 : -1) * (0.1 + (seed % 13) / 90),
+      phase: (seed % 97) / 97
+    });
+    a.neighbors.add(b.id);
+    b.neighbors.add(a.id);
+  }
+  graph.heat = Math.max(graph.heat, 0.55);
+  renderMemoryLegend();
+  startMemoryGraphLoop();
+}
+
+function renderMemoryLegend() {
+  if (!elements.memoryLegend) return;
+  const counts = new Map();
+  for (const node of memoryGraph3d.nodes.values()) {
+    counts.set(node.kind, (counts.get(node.kind) || 0) + 1);
+  }
+  elements.memoryLegend.replaceChildren();
+  for (const [kind, count] of counts) {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = `memory-chip${memoryGraph3d.hiddenKinds.has(kind) ? ' off' : ''}`;
+    const dot = document.createElement('i');
+    dot.style.background = MEMORY_KIND_COLORS[kind] || MEMORY_KIND_COLORS.fact;
+    chip.append(dot, document.createTextNode(`${MEMORY_KIND_LABELS[kind] || '事实'} ${count}`));
+    chip.title = '点击显示/隐藏这一类';
+    chip.addEventListener('click', () => {
+      if (memoryGraph3d.hiddenKinds.has(kind)) memoryGraph3d.hiddenKinds.delete(kind);
+      else memoryGraph3d.hiddenKinds.add(kind);
+      chip.classList.toggle('off');
+      memoryGraph3d.lastInteract = Date.now();
+    });
+    elements.memoryLegend.appendChild(chip);
+  }
+}
+
+function stepMemorySimulation() {
+  const graph = memoryGraph3d;
+  if (graph.heat < 0.02) return;
+  const nodes = [...graph.nodes.values()];
+  const heat = graph.heat;
+  // 斥力：300 个节点两两算也只要四万多对，热的时候跑几秒就冷下来
+  for (let i = 0; i < nodes.length; i += 1) {
+    const a = nodes[i];
+    for (let j = i + 1; j < nodes.length; j += 1) {
+      const b = nodes[j];
+      let dx = a.x - b.x;
+      let dy = a.y - b.y;
+      let dz = a.z - b.z;
+      let distSq = dx * dx + dy * dy + dz * dz;
+      if (distSq > 48400) continue;
+      if (distSq < 1) { dx = Math.random() - 0.5; dy = Math.random() - 0.5; dz = Math.random() - 0.5; distSq = 1; }
+      const force = Math.min(1700 / distSq, 1.8) * heat;
+      const dist = Math.sqrt(distSq);
+      const fx = (dx / dist) * force;
+      const fy = (dy / dist) * force;
+      const fz = (dz / dist) * force;
+      a.vx += fx; a.vy += fy; a.vz += fz;
+      b.vx -= fx; b.vy -= fy; b.vz -= fz;
+    }
+  }
+  // 突触弹簧：越强拉得越近；抑制突触（负权重）轻轻推开
+  for (const edge of graph.edges) {
+    const { a, b, weight } = edge;
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const dz = b.z - a.z;
+    const dist = Math.max(1, Math.hypot(dx, dy, dz));
+    const rest = weight < 0 ? 96 : 52 - Math.abs(weight) * 20;
+    const force = (dist - rest) * (weight < 0 ? 0.004 : 0.012 + Math.abs(weight) * 0.03) * heat;
+    const fx = (dx / dist) * force;
+    const fy = (dy / dist) * force;
+    const fz = (dz / dist) * force;
+    a.vx += fx; a.vy += fy; a.vz += fz;
+    b.vx -= fx; b.vy -= fy; b.vz -= fz;
+  }
+  for (const node of nodes) {
+    node.vx += -node.x * 0.011 * heat;
+    node.vy += -node.y * 0.013 * heat;
+    node.vz += -node.z * 0.011 * heat;
+    node.vx *= 0.82; node.vy *= 0.82; node.vz *= 0.82;
+    node.x += clamp(node.vx, -6, 6);
+    node.y += clamp(node.vy, -6, 6);
+    node.z += clamp(node.vz, -6, 6);
+  }
+  if (nodes.length) {
+    let cx = 0; let cy = 0; let cz = 0;
+    for (const node of nodes) { cx += node.x; cy += node.y; cz += node.z; }
+    cx /= nodes.length; cy /= nodes.length; cz /= nodes.length;
+    for (const node of nodes) { node.x -= cx * 0.4; node.y -= cy * 0.4; node.z -= cz * 0.4; }
+  }
+  graph.heat *= 0.986;
+}
+
+function projectMemoryNodes(width, height) {
+  const graph = memoryGraph3d;
+  const cosYaw = Math.cos(graph.yaw);
+  const sinYaw = Math.sin(graph.yaw);
+  const cosPitch = Math.cos(graph.pitch);
+  const sinPitch = Math.sin(graph.pitch);
+  const fit = Math.min(width, height) / 318;
+  for (const node of graph.nodes.values()) {
+    const x1 = node.x * cosYaw - node.z * sinYaw;
+    const z1 = node.x * sinYaw + node.z * cosYaw;
+    const y2 = node.y * cosPitch - z1 * sinPitch;
+    const z2 = node.y * sinPitch + z1 * cosPitch;
+    const persp = graph.distance / Math.max(60, graph.distance + z2);
+    node.sx = width / 2 + x1 * persp * fit;
+    node.sy = height / 2 + y2 * persp * fit;
+    node.depth = z2;
+    node.persp = persp;
+    node.screenRadius = (2.1 + node.strength * 4.4) * persp * Math.max(0.85, fit);
+  }
+}
+
+function memoryStars() {
+  if (memoryGraph3d.stars) return memoryGraph3d.stars;
+  const stars = [];
+  for (let i = 0; i < 72; i += 1) {
+    const t = (i + 0.5) / 72;
+    const inclination = Math.acos(1 - 2 * t);
+    const azimuth = i * 2.399963 + 1.7;
+    const radius = 430 + ((i * 53) % 260);
+    stars.push({
+      x: radius * Math.sin(inclination) * Math.cos(azimuth),
+      y: radius * Math.cos(inclination),
+      z: radius * Math.sin(inclination) * Math.sin(azimuth),
+      size: 0.4 + ((i * 29) % 10) / 14,
+      twinkle: (i * 37) % 628 / 100
+    });
+  }
+  memoryGraph3d.stars = stars;
+  return stars;
+}
+
+function drawMemoryGraph3d(now) {
+  const canvas = elements.memoryGraph;
+  if (!canvas) return;
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const width = canvas.clientWidth;
+  const height = canvas.clientHeight;
+  if (!width || !height) return;
+  if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
+    canvas.width = Math.round(width * dpr);
+    canvas.height = Math.round(height * dpr);
+  }
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+  const graph = memoryGraph3d;
+  const nodes = [...graph.nodes.values()];
+  if (!nodes.length) {
+    ctx.font = '300 12px "PingFang SC", "Microsoft YaHei", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = 'rgba(214, 226, 236, 0.55)';
+    ctx.fillText('还 没有 记 忆', width / 2, height / 2 - 8);
+    ctx.font = '300 11px "PingFang SC", "Microsoft YaHei", sans-serif';
+    ctx.fillStyle = 'rgba(214, 226, 236, 0.34)';
+    ctx.fillText('记住第一条后，这里会长出神经元', width / 2, height / 2 + 14);
     return;
   }
-  for (const fact of memoryFacts) {
+  projectMemoryNodes(width, height);
+  const selected = graph.selectedId ? graph.nodes.get(graph.selectedId) : null;
+  const searching = graph.searchText.length > 0;
+  const matches = searching
+    ? new Set(nodes.filter((node) => node.text.includes(graph.searchText)).map((node) => node.id))
+    : null;
+  const visible = (node) => !graph.hiddenKinds.has(node.kind);
+  const dimmed = (node) => {
+    if (selected && node.id !== selected.id && !selected.neighbors.has(node.id)) return true;
+    if (searching && !matches.has(node.id)) return true;
+    return false;
+  };
+  const depthAlpha = (depth) => clamp(1.08 - (depth + 130) / 230, 0.16, 1);
+
+  // 中央一层极淡的光，像展厅里打在展品上的那束
+  const halo = ctx.createRadialGradient(
+    width / 2, height / 2, 0, width / 2, height / 2, Math.min(width, height) * 0.72
+  );
+  halo.addColorStop(0, 'rgba(148, 178, 205, 0.075)');
+  halo.addColorStop(0.55, 'rgba(148, 178, 205, 0.025)');
+  halo.addColorStop(1, 'rgba(148, 178, 205, 0)');
+  ctx.fillStyle = halo;
+  ctx.fillRect(0, 0, width, height);
+
+  // 背景微尘：很少、很淡，只给纵深，不抢戏
+  const cosYaw = Math.cos(graph.yaw);
+  const sinYaw = Math.sin(graph.yaw);
+  const cosPitch = Math.cos(graph.pitch);
+  const sinPitch = Math.sin(graph.pitch);
+  const fit = Math.min(width, height) / 318;
+  for (const star of memoryStars()) {
+    const x1 = star.x * cosYaw - star.z * sinYaw;
+    const z1 = star.x * sinYaw + star.z * cosYaw;
+    const y2 = star.y * cosPitch - z1 * sinPitch;
+    const z2 = star.y * sinPitch + z1 * cosPitch;
+    if (z2 > 120) continue;
+    const persp = graph.distance / (graph.distance + z2 + 320);
+    const sx = width / 2 + x1 * persp * fit;
+    const sy = height / 2 + y2 * persp * fit;
+    if (sx < -4 || sx > width + 4 || sy < -4 || sy > height + 4) continue;
+    ctx.globalAlpha = 0.13 * clamp(1 - (z2 + 500) / 900, 0.1, 1);
+    ctx.fillStyle = '#d7e4ee';
+    ctx.beginPath();
+    ctx.arc(sx, sy, star.size, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+
+  // 突触：发丝直细线，银蓝低透明；选中时相关线转香槟色
+  const edges = graph.edges
+    .filter((edge) => visible(edge.a) && visible(edge.b))
+    .sort((p, q) => (q.a.depth + q.b.depth) - (p.a.depth + p.b.depth));
+  for (const edge of edges) {
+    const touchesSelected = selected && (edge.a.id === selected.id || edge.b.id === selected.id);
+    let alpha = (0.05 + Math.abs(edge.weight) * 0.24) * depthAlpha((edge.a.depth + edge.b.depth) / 2);
+    if (touchesSelected) alpha = Math.max(alpha, 0.55);
+    else if (selected) alpha *= 0.3;
+    if (searching && !matches.has(edge.a.id) && !matches.has(edge.b.id)) alpha *= 0.3;
+    ctx.beginPath();
+    ctx.setLineDash(edge.weight < 0 ? [2, 4] : []);
+    ctx.strokeStyle = edge.weight < 0
+      ? `rgba(196, 138, 128, ${Math.min(0.5, alpha + 0.12)})`
+      : touchesSelected
+        ? `rgba(216, 196, 154, ${alpha})`
+        : `rgba(178, 202, 222, ${alpha})`;
+    ctx.lineWidth = touchesSelected ? 0.9 : 0.55 + Math.abs(edge.weight) * 0.55;
+    ctx.moveTo(edge.a.sx, edge.a.sy);
+    ctx.lineTo(edge.b.sx, edge.b.sy);
+    ctx.stroke();
+  }
+  ctx.setLineDash([]);
+
+  // 神经元：小珍珠——低饱和实心、细描边、白亮核；光晕只给选中/悬停
+  const sorted = nodes.filter(visible).sort((p, q) => q.depth - p.depth);
+  const labelBudget = [];
+  for (const node of sorted) {
+    const color = MEMORY_KIND_COLORS[node.kind] || MEMORY_KIND_COLORS.fact;
+    const radius = node.screenRadius;
+    let alpha = (0.5 + node.strength * 0.5) * depthAlpha(node.depth);
+    if (dimmed(node)) alpha *= 0.36;
+    const isFocus = node.id === graph.selectedId || node.id === graph.hoverId;
+    if (isFocus) {
+      const glowSize = radius * 9;
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.globalAlpha = 0.5;
+      ctx.drawImage(memoryGlowSprite(color), node.sx - glowSize / 2, node.sy - glowSize / 2, glowSize, glowSize);
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.globalAlpha = 1;
+    }
+    ctx.globalAlpha = alpha;
+    ctx.beginPath();
+    ctx.fillStyle = color;
+    ctx.arc(node.sx, node.sy, radius, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.strokeStyle = 'rgba(240, 246, 250, 0.38)';
+    ctx.lineWidth = 0.6;
+    ctx.arc(node.sx, node.sy, radius, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.95)';
+    ctx.arc(node.sx - radius * 0.18, node.sy - radius * 0.22, Math.max(0.7, radius * 0.26), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    if (node.source === 'auto' && !dimmed(node)) {
+      ctx.beginPath();
+      ctx.setLineDash([1.5, 3]);
+      ctx.strokeStyle = 'rgba(226, 238, 246, 0.5)';
+      ctx.lineWidth = 0.7;
+      ctx.arc(node.sx, node.sy, radius + 3, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    if (node.id === graph.selectedId) {
+      // 双细环加四向刻度，像仪器上的锁定框
+      for (const ringRadius of [radius + 5, radius + 9]) {
+        ctx.beginPath();
+        ctx.strokeStyle = ringRadius === radius + 5
+          ? 'rgba(216, 196, 154, 0.9)'
+          : 'rgba(216, 196, 154, 0.35)';
+        ctx.lineWidth = 0.8;
+        ctx.arc(node.sx, node.sy, ringRadius, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.strokeStyle = 'rgba(216, 196, 154, 0.9)';
+      ctx.lineWidth = 0.8;
+      for (let i = 0; i < 4; i += 1) {
+        const angle = i * Math.PI / 2 + Math.PI / 4;
+        ctx.beginPath();
+        ctx.moveTo(node.sx + Math.cos(angle) * (radius + 11), node.sy + Math.sin(angle) * (radius + 11));
+        ctx.lineTo(node.sx + Math.cos(angle) * (radius + 15), node.sy + Math.sin(angle) * (radius + 15));
+        ctx.stroke();
+      }
+    } else if (node.id === graph.hoverId) {
+      ctx.beginPath();
+      ctx.strokeStyle = 'rgba(240, 246, 250, 0.75)';
+      ctx.lineWidth = 0.8;
+      ctx.arc(node.sx, node.sy, radius + 5, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    if (searching && matches.has(node.id)) {
+      ctx.beginPath();
+      ctx.strokeStyle = 'rgba(216, 196, 154, 0.95)';
+      ctx.lineWidth = 0.9;
+      ctx.arc(node.sx, node.sy, radius + 7, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    if (!dimmed(node) && (isFocus || node.strength >= 0.85)) {
+      labelBudget.push(node);
+    }
+  }
+
+  // 标签：无托底、细字、字距拉开，只给最重要的几个
+  labelBudget.sort((p, q) => q.strength - p.strength);
+  ctx.font = '300 11px "PingFang SC", "Microsoft YaHei", sans-serif';
+  try { ctx.letterSpacing = '1px'; } catch { /* older canvas */ }
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  for (const node of labelBudget.slice(0, 9)) {
+    const label = node.text.length > 11 ? `${node.text.slice(0, 11)}…` : node.text;
+    const textWidth = ctx.measureText(label).width;
+    const lx = clamp(node.sx, textWidth / 2 + 10, width - textWidth / 2 - 10);
+    const ly = node.sy + node.screenRadius + 14;
+    if (ly > height - 8) continue;
+    const alpha = 0.88 * depthAlpha(node.depth);
+    ctx.fillStyle = `rgba(232, 240, 246, ${alpha})`;
+    ctx.fillText(label, lx, ly);
+  }
+  try { ctx.letterSpacing = '0px'; } catch { /* ignore */ }
+  ctx.textBaseline = 'alphabetic';
+}
+
+function memoryGraphFrame(now) {
+  const graph = memoryGraph3d;
+  if (!elements.settingsPanel || elements.settingsPanel.classList.contains('is-hidden')) {
+    graph.raf = 0;
+    return;
+  }
+  // 搜索定位：相机平滑转到目标神经元正面
+  if (graph.targetYaw !== null) {
+    let deltaYaw = graph.targetYaw - graph.yaw;
+    while (deltaYaw > Math.PI) deltaYaw -= Math.PI * 2;
+    while (deltaYaw < -Math.PI) deltaYaw += Math.PI * 2;
+    graph.yaw += deltaYaw * 0.09;
+    graph.pitch += (graph.targetPitch - graph.pitch) * 0.09;
+    if (Math.abs(deltaYaw) < 0.01 && Math.abs(graph.targetPitch - graph.pitch) < 0.01) {
+      graph.targetYaw = null;
+      graph.targetPitch = null;
+      graph.lastInteract = now;
+    }
+  } else if (!graph.dragging && (Math.abs(graph.yawVel) > 0.0004 || Math.abs(graph.pitchVel) > 0.0004)) {
+    // 甩动惯性：松手后滑行衰减
+    graph.yaw += graph.yawVel;
+    graph.pitch = clamp(graph.pitch + graph.pitchVel, -1.35, 1.35);
+    graph.yawVel *= 0.955;
+    graph.pitchVel *= 0.955;
+    graph.lastInteract = now;
+  } else if (!graph.dragging && now - graph.lastInteract > 3500 &&
+      !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    graph.yaw += 0.00065; // 闲置极慢转动，几乎察觉不到
+  }
+  stepMemorySimulation();
+  drawMemoryGraph3d(now);
+  graph.raf = requestAnimationFrame(memoryGraphFrame);
+}
+
+function startMemoryGraphLoop() {
+  if (memoryGraph3d.raf) return;
+  memoryGraph3d.lastInteract = Date.now();
+  memoryGraph3d.raf = requestAnimationFrame(memoryGraphFrame);
+}
+
+function updateMemoryDetail() {
+  if (!elements.memoryDetail) return;
+  const node = memoryGraph3d.selectedId
+    ? memoryGraph3d.nodes.get(memoryGraph3d.selectedId)
+    : null;
+  elements.memoryDetail.replaceChildren();
+  if (!node) {
+    elements.memoryDetail.textContent = '拖动旋转 · 滚轮缩放 · 点击神经元看它的突触';
+    return;
+  }
+  const main = document.createElement('div');
+  main.className = 'memory-detail-main';
+  const title = document.createElement('div');
+  title.textContent = node.text;
+  const meta = document.createElement('small');
+  meta.textContent = `${MEMORY_KIND_LABELS[node.kind] || '事实'} · ${node.source === 'auto' ? '自动记' : '手动记'} · 强度 ${Math.round(node.strength * 100)}% · ${node.neighbors.size} 条突触`;
+  main.append(title, meta);
+  const remove = document.createElement('button');
+  remove.type = 'button';
+  remove.className = 'text-button';
+  remove.textContent = '删除';
+  remove.addEventListener('click', async () => {
+    const result = await window.pet.removeMemory(node.id);
+    if (result.ok) {
+      memoryState = result;
+      memoryGraph3d.selectedId = null;
+      renderMemory();
+    }
+  });
+  elements.memoryDetail.append(main, remove);
+}
+
+function selectMemoryNode(id, face = false) {
+  const graph = memoryGraph3d;
+  graph.selectedId = id;
+  graph.lastInteract = Date.now();
+  updateMemoryDetail();
+  if (face && id) {
+    const node = graph.nodes.get(id);
+    if (node) {
+      graph.targetYaw = Math.atan2(node.x, node.z);
+      const z1 = Math.hypot(node.x, node.z);
+      graph.targetPitch = clamp(Math.atan2(node.y, Math.max(20, z1)), -1.2, 1.2);
+    }
+  }
+  startMemoryGraphLoop();
+}
+
+function memoryNodeAt(clientX, clientY) {
+  const rect = elements.memoryGraph.getBoundingClientRect();
+  const x = clientX - rect.left;
+  const y = clientY - rect.top;
+  let best = null;
+  let bestScore = Infinity;
+  for (const node of memoryGraph3d.nodes.values()) {
+    if (memoryGraph3d.hiddenKinds.has(node.kind)) continue;
+    const dist = Math.hypot(node.sx - x, node.sy - y);
+    const reach = Math.max(12, node.screenRadius + 6);
+    if (dist <= reach && dist - node.depth * 0.01 < bestScore) {
+      best = node;
+      bestScore = dist - node.depth * 0.01;
+    }
+  }
+  return best;
+}
+
+function bindMemoryGraph() {
+  const canvas = elements.memoryGraph;
+  if (!canvas || canvas.dataset.bound) return;
+  canvas.dataset.bound = '1';
+  const graph = memoryGraph3d;
+  canvas.addEventListener('pointerdown', (event) => {
+    graph.dragging = true;
+    graph.dragMoved = false;
+    graph.lastX = event.clientX;
+    graph.lastY = event.clientY;
+    graph.targetYaw = null;
+    graph.targetPitch = null;
+    graph.yawVel = 0;
+    graph.pitchVel = 0;
+    graph.lastInteract = Date.now();
+    canvas.setPointerCapture(event.pointerId);
+  });
+  canvas.addEventListener('pointermove', (event) => {
+    if (graph.dragging) {
+      const dx = event.clientX - graph.lastX;
+      const dy = event.clientY - graph.lastY;
+      if (Math.abs(dx) + Math.abs(dy) > 3) graph.dragMoved = true;
+      graph.yaw += dx * 0.008;
+      graph.pitch = clamp(graph.pitch + dy * 0.008, -1.35, 1.35);
+      graph.yawVel = dx * 0.008;
+      graph.pitchVel = dy * 0.008;
+      graph.lastX = event.clientX;
+      graph.lastY = event.clientY;
+      graph.lastInteract = Date.now();
+    } else {
+      const node = memoryNodeAt(event.clientX, event.clientY);
+      graph.hoverId = node ? node.id : null;
+      canvas.style.cursor = node ? 'pointer' : 'grab';
+    }
+  });
+  canvas.addEventListener('pointerup', (event) => {
+    const wasDrag = graph.dragMoved;
+    graph.dragging = false;
+    graph.dragMoved = false;
+    graph.lastInteract = Date.now();
+    if (!wasDrag) {
+      const node = memoryNodeAt(event.clientX, event.clientY);
+      selectMemoryNode(node ? node.id : null);
+    }
+  });
+  canvas.addEventListener('pointerleave', () => {
+    graph.hoverId = null;
+  });
+  canvas.addEventListener('wheel', (event) => {
+    event.preventDefault();
+    graph.distance = clamp(graph.distance * Math.exp(event.deltaY * 0.0011), 175, 640);
+    graph.lastInteract = Date.now();
+  }, { passive: false });
+  canvas.addEventListener('dblclick', () => {
+    graph.yaw = 0.6;
+    graph.pitch = 0.32;
+    graph.distance = 302;
+    selectMemoryNode(null);
+  });
+  if (elements.memorySearch) {
+    elements.memorySearch.addEventListener('input', () => {
+      graph.searchText = elements.memorySearch.value.trim();
+      graph.lastInteract = Date.now();
+      startMemoryGraphLoop();
+    });
+    elements.memorySearch.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter' || event.isComposing) return;
+      event.preventDefault();
+      const text = elements.memorySearch.value.trim();
+      if (!text) return;
+      const match = [...graph.nodes.values()]
+        .filter((node) => node.text.includes(text) && !graph.hiddenKinds.has(node.kind))
+        .sort((p, q) => q.strength - p.strength)[0];
+      if (match) selectMemoryNode(match.id, true);
+    });
+  }
+  if (elements.memoryExpand) {
+    elements.memoryExpand.addEventListener('click', () => {
+      const expanded = elements.memoryGraphWrap.classList.toggle('expanded');
+      elements.memoryExpand.textContent = expanded ? '收起' : '放大';
+      graph.lastInteract = Date.now();
+      startMemoryGraphLoop();
+    });
+  }
+}
+
+function renderMemory() {
+  if (!elements.memoryList) return;
+  const neurons = memoryState.neurons || [];
+  const stats = memoryState.stats || { neurons: neurons.length, synapses: 0 };
+  if (elements.memoryStats) {
+    elements.memoryStats.textContent = neurons.length
+      ? `${stats.neurons} 个神经元 · ${stats.synapses} 条突触 · 自动记 ${stats.autoNeurons || 0} 条 · 今日提取 ${stats.extractionCallsToday || 0}/30 次`
+      : '还没有记忆。可以说“记住：……”、在这里添加，或开启聊天自动记事。';
+  }
+  bindMemoryGraph();
+  syncMemoryGraph();
+  elements.memoryList.replaceChildren();
+  for (const neuron of neurons) {
     const row = document.createElement('div');
     row.className = 'memory-item';
+    const main = document.createElement('div');
+    main.className = 'memory-main';
     const text = document.createElement('span');
-    text.textContent = fact;
+    text.textContent = neuron.text;
+    text.title = neuron.text;
+    const meta = document.createElement('small');
+    meta.className = 'memory-meta';
+    meta.textContent = `${MEMORY_KIND_LABELS[neuron.kind] || '事实'} · ${neuron.source === 'auto' ? '自动记' : '手动记'} · 强度 ${Math.round(neuron.strength * 100)}% · ${neuron.connections} 条突触`;
+    const bar = document.createElement('div');
+    bar.className = 'memory-strength';
+    const fill = document.createElement('i');
+    fill.style.width = `${Math.round(neuron.strength * 100)}%`;
+    fill.style.background = MEMORY_KIND_COLORS[neuron.kind] || MEMORY_KIND_COLORS.fact;
+    bar.appendChild(fill);
+    main.append(text, meta, bar);
+    main.title = '点击在 3D 图里定位这条记忆';
+    main.style.cursor = 'pointer';
+    main.addEventListener('click', () => selectMemoryNode(neuron.id, true));
     const remove = document.createElement('button');
     remove.type = 'button';
     remove.textContent = '删除';
     remove.addEventListener('click', async () => {
-      const result = await window.pet.removeMemory(fact);
+      const result = await window.pet.removeMemory(neuron.id);
       if (result.ok) {
-        memoryFacts = result.facts || [];
+        memoryState = result;
         renderMemory();
       }
     });
-    row.append(text, remove);
+    row.append(main, remove);
     elements.memoryList.appendChild(row);
   }
 }
 
 async function loadMemory() {
   try {
-    memoryFacts = await window.pet.getMemory();
-    renderMemory();
+    const result = await window.pet.getMemory();
+    memoryState = Array.isArray(result)
+      ? { facts: result, neurons: [], synapses: [], stats: { neurons: 0, synapses: 0 } }
+      : result;
   } catch {
-    memoryFacts = [];
-    renderMemory();
+    memoryState = { facts: [], neurons: [], synapses: [], stats: { neurons: 0, synapses: 0 } };
   }
+  renderMemory();
 }
 
 async function addMemoryFact(text) {
@@ -618,7 +1285,7 @@ async function addMemoryFact(text) {
   if (!value) return { ok: false, error: '记忆内容为空。' };
   const result = await window.pet.addMemory(value);
   if (result.ok) {
-    memoryFacts = result.facts || [];
+    memoryState = result;
     renderMemory();
   }
   return result;
@@ -631,7 +1298,7 @@ async function handleMemoryCommand(text) {
   if (!fact) return '要记住什么？说“记住：……”就行。';
   const result = await addMemoryFact(fact);
   if (!result.ok) return result.error || '记忆失败。';
-  return `记住了：${fact}`;
+  return result.merged ? `这条我本来就记得，现在记得更牢了：${fact}` : `记住了：${fact}`;
 }
 
 const CN_NUMBERS = { 零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 };
@@ -883,6 +1550,7 @@ function updateState(nextState) {
   elements.voiceEnabled.checked = speakReplies;
   elements.toggleVoice.classList.toggle('active', speakReplies);
   elements.contextEnabled.checked = appState.contextEnabled !== false;
+  if (elements.autoMemoryEnabled) elements.autoMemoryEnabled.checked = appState.autoMemoryEnabled !== false;
   updateForegroundUI();
   populateVoiceOptions();
   renderCustomApps();
@@ -1038,6 +1706,7 @@ async function showSettings(from = 'pet') {
   elements.chatPanel.classList.add('is-hidden');
   elements.deskPanel.classList.add('is-hidden');
   elements.settingsPanel.classList.remove('is-hidden');
+  startMemoryGraphLoop();
   hideSpeechBubble();
   elements.apiKeyInput.value = '';
   elements.settingsMessage.textContent = '';
@@ -1067,6 +1736,7 @@ async function showSettings(from = 'pet') {
   elements.proactiveEnabled.checked = life.proactiveEnabled !== false;
   elements.autoHideFullscreen.checked = appState.autoHideFullscreen !== false;
   elements.localAgentEnabled.checked = appState.localAgentEnabled !== false;
+  if (elements.autoMemoryEnabled) elements.autoMemoryEnabled.checked = appState.autoMemoryEnabled !== false;
   updateForegroundUI();
   renderCustomApps();
   renderMemory();
@@ -4072,6 +4742,7 @@ elements.saveSettings.addEventListener('click', async () => {
     voiceRate: elements.voiceRate.value,
     contextEnabled: elements.contextEnabled.checked,
     localAgentEnabled: elements.localAgentEnabled.checked,
+    autoMemoryEnabled: elements.autoMemoryEnabled ? elements.autoMemoryEnabled.checked : appState.autoMemoryEnabled !== false,
     autoHideFullscreen: elements.autoHideFullscreen.checked
   });
   elements.saveSettings.disabled = false;
@@ -4430,6 +5101,41 @@ elements.localAgentEnabled.addEventListener('change', async () => {
   }
 });
 
+if (elements.autoMemoryEnabled) {
+  elements.autoMemoryEnabled.addEventListener('change', async () => {
+    appState.autoMemoryEnabled = elements.autoMemoryEnabled.checked;
+    const result = await window.pet.saveSettings({
+      model: appState.model,
+      voiceId: elements.voiceSelect.value,
+      voiceEngine: elements.voiceEngine.value,
+      edgeVoice: elements.edgeVoice.value,
+      voiceRate: elements.voiceRate.value,
+      contextEnabled: elements.contextEnabled.checked,
+      localAgentEnabled: elements.localAgentEnabled.checked,
+      autoMemoryEnabled: appState.autoMemoryEnabled
+    });
+    if (result.ok) {
+      updateState(result.state);
+      elements.settingsMessage.textContent = appState.autoMemoryEnabled
+        ? '聊天自动记事已开启。'
+        : '聊天自动记事已关闭，只记你明确说的。';
+    } else {
+      elements.autoMemoryEnabled.checked = !appState.autoMemoryEnabled;
+      elements.settingsMessage.textContent = result.error;
+      elements.settingsMessage.classList.add('error');
+    }
+  });
+}
+
+if (window.pet.onMemoryUpdated) {
+  window.pet.onMemoryUpdated((state) => {
+    if (state && Array.isArray(state.neurons)) {
+      memoryState = state;
+      renderMemory();
+    }
+  });
+}
+
 elements.addMemory.addEventListener('click', async () => {
   const result = await addMemoryFact(elements.memoryInput.value);
   if (result.ok) {
@@ -4452,7 +5158,7 @@ elements.memoryInput.addEventListener('keydown', (event) => {
 elements.clearMemory.addEventListener('click', async () => {
   const result = await window.pet.clearMemory();
   if (result.ok) {
-    memoryFacts = [];
+    memoryState = result;
     renderMemory();
   }
 });

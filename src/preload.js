@@ -37,6 +37,7 @@ contextBridge.exposeInMainWorld('pet', {
   addMemory: (fact) => ipcRenderer.invoke('memory:add', fact),
   removeMemory: (fact) => ipcRenderer.invoke('memory:remove', fact),
   clearMemory: () => ipcRenderer.invoke('memory:clear'),
+  onMemoryUpdated: (callback) => ipcRenderer.on('ui:memory-updated', (_event, value) => callback(value)),
   openLogs: () => ipcRenderer.invoke('logs:open'),
   logError: (level, message) => ipcRenderer.send('logs:write', { level, message }),
   addReminder: (payload) => ipcRenderer.invoke('reminder:add', payload),
