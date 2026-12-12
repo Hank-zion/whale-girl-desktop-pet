@@ -102,6 +102,7 @@ const elements = {
   reflectionEnabled: byId('reflectionEnabled'),
   perceptionEnabled: byId('perceptionEnabled'),
   perceptionStatus: byId('perceptionStatus'),
+  perceptionPill: byId('perceptionPill'),
   reflectNow: byId('reflectNow'),
   memoryInput: byId('memoryInput'),
   addMemory: byId('addMemory'),
@@ -1422,6 +1423,19 @@ function notePerception(situation) {
       : situation.away
         ? `她的感知：你离开了约 ${Math.max(1, situation.idleMinutes)} 分钟 · ${situation.timeBand}`
         : `她的感知：正在${situation.label}${situation.sessionMinutes >= 1 ? ` · 已持续 ${situation.sessionMinutes} 分钟` : ''} · ${situation.timeBand}${situation.quiet ? ' · 安静模式' : ''}`;
+  }
+  if (elements.perceptionPill) {
+    if (!situation) {
+      elements.perceptionPill.classList.add('is-hidden');
+      elements.perceptionPill.textContent = '';
+    } else {
+      const pillText = situation.away
+        ? `离开 ${Math.max(1, situation.idleMinutes)} 分钟`
+        : `正在${situation.label}${situation.sessionMinutes >= 1 ? ` · ${situation.sessionMinutes} 分钟` : ''}${situation.quiet ? ' · 安静' : ''}`;
+      elements.perceptionPill.textContent = pillText;
+      elements.perceptionPill.title = situation.summary || pillText;
+      elements.perceptionPill.classList.remove('is-hidden');
+    }
   }
   if (situation?.returned && !sleeping && !document.hidden && !isPanelOpen()
     && Date.now() - lastReturnGreetAt > 30 * 60 * 1000) {
