@@ -2730,6 +2730,22 @@ function registerIpc() {
     stopDragging();
     saveWindowPosition();
   });
+
+  // 真走路：渲染进程驱动的水平移动，钳制在当前显示器工作区内，
+  // 返回位置与左右边界，渲染进程据此判断是否需要转身。
+  ipcMain.handle('window:move-by', (_event, dx) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return null;
+    const width = isCompact ? COMPACT_WIDTH : WINDOW_WIDTH;
+    const height = isCompact ? COMPACT_HEIGHT : WINDOW_HEIGHT;
+    const [x, y] = mainWindow.getPosition();
+    const next = clampWindowBounds(x + Math.round(Number(dx) || 0), y, width, height);
+    mainWindow.setPosition(next.x, next.y);
+    const area = screen.getDisplayNearestPoint({
+      x: next.x + Math.round(width / 2),
+      y: next.y + Math.round(height / 2)
+    }).workArea;
+    return { x: next.x, y: next.y, minX: area.x, maxX: area.x + area.width - width };
+  });
 }
 
 const gotLock = app.requestSingleInstanceLock();

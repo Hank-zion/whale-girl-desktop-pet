@@ -773,30 +773,18 @@ function isWalkCommand(text) {
   return /^(去|起来|带我|我们|咱们)?(散步|走走|走两步|活动一下|休息一下|出去走走)$/.test(value);
 }
 
+// 散步：不再播公园场景片，她真的在桌面上走（见动作状态机 enterWalk）
 function showWalkScene(reason = 'manual') {
-  if (!elements.walkScene) return;
-  clearTimeout(walkSceneTimer);
-  elements.walkScene.classList.remove('is-hidden');
-  const video = elements.walkSceneVideo;
-  if (video) {
-    try { video.currentTime = 0; } catch { /* ignore */ }
-    video.play().catch(() => {});
-  }
   if (sleeping) wakeUp(true);
-  if (reason !== 'schedule') {
+  const started = enterWalk(reason, 24000);
+  if (started && reason !== 'schedule') {
     showSpeech('起来走两步，活动一下。', 3200);
   }
-  walkSceneTimer = setTimeout(hideWalkScene, 10000);
+  return started;
 }
 
 function hideWalkScene() {
-  clearTimeout(walkSceneTimer);
-  walkSceneTimer = null;
-  if (!elements.walkScene) return;
-  elements.walkScene.classList.add('is-hidden');
-  if (elements.walkSceneVideo) {
-    try { elements.walkSceneVideo.pause(); } catch { /* ignore */ }
-  }
+  exitWalk();
 }
 
 const AGENT_LABELS = { thinking: '思考中', working: '干活中', attention: '待确认', error: '出错了' };
@@ -2573,8 +2561,8 @@ async function pumpSpeechQueue() {
             resolve();
           };
           playAudioResult(result, { onEnded: finish });
-          // playAudioResult 开头会调用 stopAudio；必须等它结束后再挂
-          // 当前句的完成回调，否则会被立即 resolve，导致一句都没播完。
+          // playAudioResult starts with stopAudio(); attach the completion
+          // resolver only after that, otherwise the sentence is cut immediately.
           speechEndResolver = finish;
         });
       } finally {
@@ -3199,6 +3187,7 @@ function goToSleep(silent = false) {
   if (continuousVoiceActive) stopContinuousVoice('sleep');
   sleeping = true;
   stopWorkingAnimation();
+  exitWalk();
   clearIdleAction();
   elements.petMotion.classList.remove('speaking');
   elements.petCharacter.classList.add('sleeping');
@@ -3470,8 +3459,20 @@ const PET_ANIMATIONS = {
   wave: { src: '../assets/anim-v0.1/wave.webm', loop: false, playMs: 1300 },
   derived: { src: '../assets/anim-v0.1/idle-transparent.webm', loop: false, playMs: 5080 },
   sleep: { src: '../assets/anim-v0.1/sleep_transparent.webm', loop: true, playMs: 3334, scale: 1.305 },
-  spray: { src: '../assets/anim-v0.1/spray_transparent.webm', loop: false, playMs: 5750, scale: 1.297 }
+  spray: { src: '../assets/anim-v0.1/spray_transparent.webm', loop: false, playMs: 5750, scale: 1.297 },
+  // poke/walk 素材画布 408x541，scale 按脚底锚点对齐 sleep/spray 的落点算出
+  poke: { src: '../assets/anim-v0.1/poke_transparent.webm', loop: false, playMs: 1920, scale: 1.29 },
+  walk: { src: '../assets/anim-v0.1/walk_transparent.webm', loop: true, playMs: 840, scale: 1.27 }
 };
+
+// 预加载全部动作视频，切换时不卡在解码上
+const animationWarmup = Object.values(PET_ANIMATIONS).map((animation) => {
+  const warm = document.createElement('video');
+  warm.muted = true;
+  warm.preload = 'auto';
+  warm.src = animation.src;
+  return warm;
+});
 
 function playPetAnimation(name, options = {}) {
   const animation = PET_ANIMATIONS[name];
@@ -3499,7 +3500,11 @@ function playPetAnimation(name, options = {}) {
     stopPetAnimation();
   });
   clearTimeout(previewTimer);
-  previewTimer = hold ? null : setTimeout(() => stopPetAnimation(), animation.playMs);
+  previewTimer = hold ? null : setTimeout(() => {
+    stopPetAnimation(false);
+    if (typeof options.onDone === 'function') options.onDone();
+    else scheduleIdleAction(5000);
+  }, animation.playMs);
   return true;
 }
 
@@ -3517,6 +3522,101 @@ function stopPetAnimation(resume = true) {
   previewAnimation = '';
   rebuildHitMask();
   if (resume) scheduleIdleAction(5000);
+}
+
+/* ---------------- 动作状态机：一次性动作 + 真走路 ----------------
+   规矩：poke/spray/wave 是一次性动作，播完回 idle；
+   sleep/walk 是模式，要明确退出。一次性动作可以打断走路，
+   播完后如果走路还没到时，自动恢复走路。睡觉时不响应戳，
+   点击走 wakeUp。拖拽、打开面板、隐藏窗口都会结束走路。 */
+
+let walking = false;
+let walkDirection = -1; // -1 向左（素材原生朝向），1 向右（水平翻转）
+let walkTimer = null;
+let walkDeadline = 0;
+let walkAccumulator = 0;
+const WALK_SPEED_PX_PER_SEC = 56;
+const WALK_TICK_MS = 50;
+
+function applyWalkTransform() {
+  const scale = PET_ANIMATIONS.walk.scale || 1;
+  elements.petAnimation.style.transform =
+    `scale(${scale})${walkDirection > 0 ? ' scaleX(-1)' : ''}`;
+}
+
+function enterWalk(reason = 'manual', durationMs = 24000) {
+  if (walking || sleeping || dragging || petting || document.hidden || isPanelOpen()) return false;
+  stopWorkingAnimation();
+  if (!playPetAnimation('walk', { hold: true })) return false;
+  walking = true;
+  walkDeadline = Date.now() + durationMs;
+  walkAccumulator = 0;
+  applyWalkTransform();
+  clearInterval(walkTimer);
+  walkTimer = setInterval(walkTick, WALK_TICK_MS);
+  return true;
+}
+
+async function walkTick() {
+  if (!walking) return;
+  if (document.hidden || sleeping || dragging || isPanelOpen() || Date.now() > walkDeadline) {
+    exitWalk();
+    return;
+  }
+  walkAccumulator += (WALK_SPEED_PX_PER_SEC * WALK_TICK_MS) / 1000;
+  const step = Math.floor(walkAccumulator);
+  if (step < 1) return;
+  walkAccumulator -= step;
+  try {
+    const result = await window.pet.moveWindowBy(walkDirection * step);
+    if (!result || !walking) return;
+    if ((walkDirection < 0 && result.x <= result.minX) ||
+        (walkDirection > 0 && result.x >= result.maxX)) {
+      walkDirection *= -1;
+      applyWalkTransform();
+    }
+  } catch {
+    exitWalk();
+  }
+}
+
+function exitWalk() {
+  if (!walking) return;
+  walking = false;
+  clearInterval(walkTimer);
+  walkTimer = null;
+  if (previewAnimation === 'walk') stopPetAnimation();
+}
+
+// 一次性动作（被戳等）：打断走路时先暂停移动，播完恢复
+function playOneShot(name) {
+  if (sleeping || dragging || petting) return false;
+  const resumeWalk = walking;
+  if (walking) {
+    walking = false;
+    clearInterval(walkTimer);
+    walkTimer = null;
+  }
+  const started = playPetAnimation(name, {
+    onDone: () => {
+      if (resumeWalk && !sleeping && !dragging && !document.hidden &&
+          !isPanelOpen() && Date.now() < walkDeadline &&
+          playPetAnimation('walk', { hold: true })) {
+        walking = true;
+        walkAccumulator = 0;
+        applyWalkTransform();
+        walkTimer = setInterval(walkTick, WALK_TICK_MS);
+        return;
+      }
+      scheduleIdleAction(5000);
+    }
+  });
+  if (!started && resumeWalk) {
+    // 动作没播成，把走路恢复原样
+    walking = true;
+    walkTimer = setInterval(walkTick, WALK_TICK_MS);
+  }
+  return started;
 }
 
 function canIdleAction() {
@@ -3562,6 +3662,12 @@ function playIdleAction(forcedName) {
         break;
       }
     }
+  }
+  // 休息模式下偶尔自己散步一小段（真走路，见 enterWalk）
+  if (!forcedName && mode === 'rest' && Math.random() < 0.1 && enterWalk('auto', 14000)) {
+    lastIdleAction = 'walk';
+    scheduleIdleAction(16000 + Math.random() * 8000);
+    return;
   }
   if (action.video) {
     if (playPetAnimation(action.video)) {
@@ -3655,8 +3761,14 @@ function interactWithPet(event) {
   saveLife();
 
   showSpeech(line(ZONE_KEY[zone] || 'body'), 3600);
-  if (zone === 'tail') shake();
-  else bounce();
+  if (zone === 'head') {
+    bounce();
+  } else if (zone === 'tail') {
+    shake();
+    playOneShot('poke');
+  } else {
+    playOneShot('poke');
+  }
   createClickParticles();
 
   if (zone === 'head' && life.pats > 0 && life.pats % 5 === 0) {
@@ -3678,6 +3790,8 @@ function beginLongPress() {
     petting = true;
     suppressClick = true;
     stopWorkingAnimation();
+    exitWalk();
+    if (previewAnimation === 'poke') stopPetAnimation(false);
     clearIdleAction();
     elements.petCharacter.classList.add('petting');
     life.pats += 1;
@@ -3694,7 +3808,15 @@ function clearLongPress() {
 
 function startDrag(event) {
   if (event.button !== 0) return;
-  if (previewAnimation) {
+  if (sleeping) {
+    // 睡着时点她是叫醒，不是拖拽；这次点击也不要再触发被戳
+    wakeUp();
+    suppressClick = true;
+    setTimeout(() => { suppressClick = false; }, 220);
+    return;
+  }
+  // 被戳/走路中允许点击穿透：连戳可以重播反应，走路中点她先停下被戳
+  if (previewAnimation && previewAnimation !== 'poke' && previewAnimation !== 'walk') {
     if (workingAnimationActive) stopWorkingAnimation();
     else stopPetAnimation();
     suppressClick = true;
@@ -3737,6 +3859,8 @@ function moveDrag(event) {
     if (!dragging) {
       dragging = true;
       stopWorkingAnimation();
+      exitWalk();
+      if (previewAnimation === 'poke') stopPetAnimation(false);
       window.pet.dragStart();
     }
     elements.petCharacter.classList.add('dragging');

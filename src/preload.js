@@ -75,6 +75,7 @@ contextBridge.exposeInMainWorld('pet', {
   openExternal: (url) => ipcRenderer.invoke('shell:open-external', url),
   dragStart: () => ipcRenderer.send('pet:drag-start'),
   dragEnd: () => ipcRenderer.send('pet:drag-end'),
+  moveWindowBy: (dx) => ipcRenderer.invoke('window:move-by', dx),
   setIgnoreMouse: (ignore) => ipcRenderer.send('pet:ignore-mouse', ignore),
   transcribe: (audioBase64) => ipcRenderer.invoke('pet:transcribe', audioBase64),
   speak: (text) => ipcRenderer.invoke('pet:speak', text),
