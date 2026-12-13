@@ -4404,7 +4404,7 @@ const PET_ANIMATIONS = {
   sleep: { src: '../assets/anim-v0.1/sleep_transparent.webm', loop: true, playMs: 3334, scale: 1.305 },
   spray: { src: '../assets/anim-v0.1/spray_transparent.webm', loop: false, playMs: 5750, scale: 1.297 },
   // poke/walk 素材画布 408x541，scale 按脚底锚点对齐 sleep/spray 的落点算出
-  poke: { src: '../assets/anim-v0.1/poke_transparent.webm', loop: false, playMs: 1920, scale: 1.29 },
+  poke: { src: '../assets/anim-v0.1/poke_transparent.webm', loop: false, playMs: 2500, scale: 1.305 },
   walk: { src: '../assets/anim-v0.1/walk_transparent.webm', loop: true, playMs: 840, scale: 1.27 },
   // 状态外观四件套：与 sleep 同画布几何（脚底 0.881、身高占比一致），
   // 故 scale 同 sleep。thinking/picked 是往返循环，yawn/stretch 一次性。
