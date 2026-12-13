@@ -4360,8 +4360,8 @@ const IDLE_ACTIONS = [
   { name: 'lean', duration: 2000, weight: 2, modes: ['work', 'rest'], emote: '~' },
   { name: 'nod', duration: 1100, weight: 1, modes: ['work', 'focus'], emote: '!' },
   { name: 'wiggle', duration: 1600, weight: 1, modes: ['rest'], emote: '♪' },
-  { name: 'derived', duration: 5200, weight: 2, modes: ['rest'], video: 'derived' },
-  { name: 'spray', duration: 5750, weight: 2, modes: ['rest'], video: 'spray' }
+  { name: 'derived', duration: 3600, weight: 2, modes: ['rest'], video: 'derived' },
+  { name: 'spray', duration: 3400, weight: 2, modes: ['rest'], video: 'spray' }
 ];
 
 const IDLE_CLASSES = IDLE_ACTIONS.map((action) => `alive-${action.name}`);
@@ -4400,9 +4400,10 @@ function playIdleMotion(name, emote) {
 const PET_ANIMATIONS = {
   swim: { src: '../assets/anim-v0.1/swim.webm', loop: true, playMs: 2200 },
   wave: { src: '../assets/anim-v0.1/wave.webm', loop: false, playMs: 1300 },
-  derived: { src: '../assets/anim-v0.1/idle-transparent.webm', loop: false, playMs: 5080 },
+  derived: { src: '../assets/anim-v0.1/idle-transparent.webm', loop: false, playMs: 3600, scale: 1.305 },
   sleep: { src: '../assets/anim-v0.1/sleep_transparent.webm', loop: true, playMs: 3334, scale: 1.305 },
-  spray: { src: '../assets/anim-v0.1/spray_transparent.webm', loop: false, playMs: 5750, scale: 1.297 },
+  // spray 素材整帧缩了 0.92 给水花留头顶空间，scale=1.305/0.92 补回人物大小
+  spray: { src: '../assets/anim-v0.1/spray_transparent.webm', loop: false, playMs: 3380, scale: 1.418 },
   // poke/walk 素材画布 408x541，scale 按脚底锚点对齐 sleep/spray 的落点算出
   poke: { src: '../assets/anim-v0.1/poke_transparent.webm', loop: false, playMs: 2500, scale: 1.305 },
   walk: { src: '../assets/anim-v0.1/walk_transparent.webm', loop: true, playMs: 840, scale: 1.27 },
