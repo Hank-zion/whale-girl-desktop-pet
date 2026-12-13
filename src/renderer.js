@@ -1477,7 +1477,8 @@ function notePerception(situation) {
     lastReturnGreetAt = Date.now();
     showEmote('♪');
     showSpeech('回来啦。', 3600);
-    bounce();
+    // 挥手打招呼；播不了（比如正被拎着）就退回原来的蹦一下
+    if (!playPetAnimation('wave')) bounce();
   }
   if (!situation || !situation.quiet) flushDeferredReminders();
 }
@@ -4398,8 +4399,8 @@ function playIdleMotion(name, emote) {
 }
 
 const PET_ANIMATIONS = {
-  swim: { src: '../assets/anim-v0.1/swim.webm', loop: true, playMs: 2200 },
-  wave: { src: '../assets/anim-v0.1/wave.webm', loop: false, playMs: 1300 },
+  swim: { src: '../assets/anim-v0.1/swim.webm', loop: true, playMs: 3920, scale: 1.305 },
+  wave: { src: '../assets/anim-v0.1/wave.webm', loop: false, playMs: 3330, scale: 1.305 },
   derived: { src: '../assets/anim-v0.1/idle-transparent.webm', loop: false, playMs: 3600, scale: 1.305 },
   sleep: { src: '../assets/anim-v0.1/sleep_transparent.webm', loop: true, playMs: 3334, scale: 1.305 },
   // spray 素材整帧缩了 0.92 给水花留头顶空间，scale=1.305/0.92 补回人物大小
