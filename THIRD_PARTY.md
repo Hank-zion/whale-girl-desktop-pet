@@ -8,6 +8,10 @@
 | [electron-builder](https://www.electron.build/) | Windows 打包 | MIT |
 | [active-win](https://github.com/sindresorhus/active-win) | 当前前台窗口 | MIT |
 | [msedge-tts](https://github.com/rany2/edge-tts) | Edge 语音合成接口 | MIT |
+| [sax](https://github.com/isaacs/sax-js) | DOCX 文档 XML 解析 | BlueOak-1.0.0 |
+| [unzipper](https://github.com/ZJONSSON/node-unzipper) | DOCX 文档解压读取 | MIT |
+| [Vosk](https://alphacephei.com/vosk/) | 离线语音唤醒 | Apache-2.0 |
+| [vosk-model-small-cn-0.22](https://alphacephei.com/vosk/models) | Vosk 中文离线模型 | Apache-2.0 |
 | [Playwright](https://playwright.dev/) | UI 冒烟测试 | Apache-2.0 |
 | [DeepSeek API](https://platform.deepseek.com/) | 对话、ASR、TTS | 受 DeepSeek 服务条款约束 |
 

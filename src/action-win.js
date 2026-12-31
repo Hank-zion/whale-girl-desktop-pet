@@ -9,9 +9,9 @@
  *
  * Security rules:
  * - Only the seven actions in ACTION_DEFS are accepted.
- * - User text is never interpolated into a command line or PowerShell script.
+ * - User text is never interpolated into a command line.
  * - App launching is a fixed lookup table, not a shell command built from input.
- * - All PowerShell bodies are module-level constants.
+ * - Desktop operations use a fixed helper and a validated operation name.
  */
 
 const MAX_URL_LENGTH = 2048;
@@ -177,73 +177,19 @@ const APP_LAUNCHERS = Object.freeze({
 const VOLUME_DIRECTIONS = Object.freeze(['up', 'down', 'mute']);
 const MEDIA_COMMANDS = Object.freeze(['play_pause', 'next', 'prev']);
 
-/**
- * Build a constant PowerShell P/Invoke script for one virtual-key code.
- * The only interpolation is an internal literal passed below; user input never
- * reaches this function.
- */
-function buildKeyScript(vkHex) {
-  return [
-    "$ErrorActionPreference = 'Stop'",
-    'Add-Type -TypeDefinition @"',
-    'using System;',
-    'using System.Runtime.InteropServices;',
-    'public static class WinKey {',
-    '  [DllImport("user32.dll")]',
-    '  public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);',
-    '}',
-    '"@',
-    `[WinKey]::keybd_event(${vkHex}, 0, 0, [UIntPtr]::Zero)`,
-    `[WinKey]::keybd_event(${vkHex}, 0, 2, [UIntPtr]::Zero)`
-  ].join('\r\n');
-}
-
-// VK_VOLUME_UP / VK_VOLUME_DOWN / VK_VOLUME_MUTE
-const VOLUME_SCRIPTS = Object.freeze({
-  up: buildKeyScript('0xAF'),
-  down: buildKeyScript('0xAE'),
-  mute: buildKeyScript('0xAD')
-});
-
-// VK_MEDIA_PLAY_PAUSE / VK_MEDIA_NEXT_TRACK / VK_MEDIA_PREV_TRACK
-const MEDIA_SCRIPTS = Object.freeze({
-  play_pause: buildKeyScript('0xB3'),
-  next: buildKeyScript('0xB0'),
-  prev: buildKeyScript('0xB1')
-});
-
-const MINIMIZE_ALL_SCRIPT = [
-  "$ErrorActionPreference = 'Stop'",
-  '$shell = New-Object -ComObject Shell.Application',
-  '$shell.MinimizeAll()'
-].join('\r\n');
-
-const POWERSHELL_EXE = 'powershell.exe';
-const POWERSHELL_ARGS = Object.freeze([
-  '-NoLogo',
-  '-NoProfile',
-  '-NonInteractive',
-  '-WindowStyle',
-  'Hidden',
-  '-Command'
-]);
+const { helper } = require('./desktop-api');
 
 const LOCK_EXE = 'rundll32.exe';
 const LOCK_ARGS = Object.freeze(['user32.dll,LockWorkStation']);
 
 const MESSAGES = Object.freeze({
-  volume: Object.freeze({
-    up: '音量已调大',
-    down: '音量已调小',
-    mute: '已静音'
-  }),
   media: Object.freeze({
-    play_pause: '已切换播放/暂停',
-    next: '已切换到下一首',
-    prev: '已切换到上一首'
+    play_pause: '已发送播放/暂停切换指令',
+    next: '已发送下一首指令',
+    prev: '已发送上一首指令'
   }),
-  lock: '已锁定电脑',
-  minimize_all: '已最小化所有窗口',
+  lock: '已发送锁定电脑的指令',
+  minimize_all: '已发送显示桌面指令',
   screenshot: '截图已保存'
 });
 
@@ -439,10 +385,6 @@ function runCommand(spawn, command, args, extraOptions) {
   });
 }
 
-function runPowerShell(spawn, script) {
-  return runCommand(spawn, POWERSHELL_EXE, POWERSHELL_ARGS.concat(script));
-}
-
 function failMissing(deps, key) {
   if (!deps || typeof deps[key] !== 'function') return true;
   return false;
@@ -540,7 +482,7 @@ function launchDetached(spawn, command, args, extraOptions) {
     // GUI apps are allowed to return a non-zero exit code (WeChat returns
     // non-zero when another instance is already running). Success here means
     // the process was actually created, not that it stayed alive.
-    timer = setTimeout(() => finish({ ok: true, reason: 'launch-timeout' }), 2500);
+    timer = setTimeout(() => finish({ ok: false, reason: 'launch-timeout' }), 2500);
     if (typeof timer.unref === 'function') timer.unref();
     child.once('error', () => finish({ ok: false, reason: 'spawn-error' }));
     child.once('spawn', () => finish({ ok: true, reason: null }));
@@ -566,14 +508,14 @@ async function executeAction(action, deps) {
         if (failMissing(safeDeps, 'spawn')) return fail(ERRORS.spawnMissing);
         const launcher = APP_LAUNCHERS[normalized.args.app];
         const exactPath = findLauncherPath(launcher, safeDeps);
-        const result = await launchDetached(
-          safeDeps.spawn,
-          exactPath || launcher.command,
-          exactPath ? [] : launcher.args,
-          exactPath ? { cwd: safeDeps.path.dirname(exactPath) } : {}
-        );
-        if (!result.ok) return fail(`${ERRORS.openAppFailed}（${launcher.label}）`);
-        return { ok: true, message: `已打开${launcher.label}` };
+        const result = exactPath
+          ? await launchDetached(safeDeps.spawn, exactPath, [], { cwd: safeDeps.path.dirname(exactPath), windowsHide: false })
+          : await runCommand(safeDeps.spawn, launcher.command, launcher.args, { detached: true });
+        if (!result.ok) return fail(ERRORS.openAppFailed + '（' + launcher.label + '）');
+        if (typeof safeDeps.verifyApp !== 'function') {
+          return { ok: false, verified: false, status: 'unavailable', error: '已提交启动请求，未能确认窗口。' };
+        }
+        return await safeDeps.verifyApp({ app: normalized.args.app, label: launcher.label, executable: exactPath });
       }
 
       case 'open_url': {
@@ -585,41 +527,33 @@ async function executeAction(action, deps) {
         } catch {
           return fail(ERRORS.openUrlFailed);
         }
-        return { ok: true, message: '已在浏览器打开链接' };
+        return { ok: true, status: 'sent', verified: false, message: '已将链接交给默认浏览器' };
       }
 
       case 'volume': {
-        if (failMissing(safeDeps, 'spawn')) return fail(ERRORS.spawnMissing);
-        const result = await runPowerShell(
-          safeDeps.spawn,
-          VOLUME_SCRIPTS[normalized.args.direction]
-        );
-        if (!result.ok) return fail(ERRORS.volumeFailed);
-        return { ok: true, message: MESSAGES.volume[normalized.args.direction] };
+        if (typeof safeDeps.controlVolume !== 'function') return fail(ERRORS.spawnMissing);
+        return await safeDeps.controlVolume(normalized.args.direction);
       }
 
       case 'media': {
         if (failMissing(safeDeps, 'spawn')) return fail(ERRORS.spawnMissing);
-        const result = await runPowerShell(
-          safeDeps.spawn,
-          MEDIA_SCRIPTS[normalized.args.command]
-        );
+        const result = await runCommand(safeDeps.spawn, helper, ['media-' + normalized.args.command]);
         if (!result.ok) return fail(ERRORS.mediaFailed);
-        return { ok: true, message: MESSAGES.media[normalized.args.command] };
+        return { ok: true, status: 'sent', verified: false, message: MESSAGES.media[normalized.args.command] };
       }
 
       case 'lock': {
         if (failMissing(safeDeps, 'spawn')) return fail(ERRORS.spawnMissing);
         const result = await runCommand(safeDeps.spawn, LOCK_EXE, LOCK_ARGS);
         if (!result.ok) return fail(ERRORS.lockFailed);
-        return { ok: true, message: MESSAGES.lock };
+        return { ok: true, status: 'sent', verified: false, message: MESSAGES.lock };
       }
 
       case 'minimize_all': {
         if (failMissing(safeDeps, 'spawn')) return fail(ERRORS.spawnMissing);
-        const result = await runPowerShell(safeDeps.spawn, MINIMIZE_ALL_SCRIPT);
+        const result = await runCommand(safeDeps.spawn, helper, ['desktop']);
         if (!result.ok) return fail(ERRORS.minimizeFailed);
-        return { ok: true, message: MESSAGES.minimize_all };
+        return { ok: true, status: 'sent', verified: false, message: MESSAGES.minimize_all };
       }
 
       case 'screenshot': {
@@ -699,7 +633,7 @@ async function executeAction(action, deps) {
           return fail(ERRORS.saveFailed);
         }
 
-        return { ok: true, path: filePath, message: MESSAGES.screenshot };
+        return { ok: true, verified: true, status: 'saved', path: filePath, message: MESSAGES.screenshot };
       }
 
       default:

@@ -25,6 +25,12 @@ const CATEGORY_LABELS = {
 };
 
 const APP_RULES = [
+  ['meeting', /^(wemeetapp|wemeet|zoomhost|ms-teams|voovmeeting)$/i],
+  ['coding', /^(codex|trae|windsurf|devenv|idea64|pycharm64|windowsterminal|pwsh|code - insiders)$/i],
+  ['chat', /^(weixin|wxwork|feishu|dingtalk|qqnt|wecom|doubao|chatgpt|claude)$/i],
+  ['media', /^(cloudmusic|qqmusic|bilibili|kuGou|potplayermini64)$/i],
+  ['design', /^(jianyingpro|capcut|afterfx|resolve|sai2)$/i],
+  ['browse', /^(msedge|360se|360chrome|qqbrowser|vivaldi)$/i],
   ['meeting', /zoom|teams|腾讯会议|tencent meeting|webex|飞书会议|钉钉会议|voov|gotomeeting|skype/i],
   ['coding', /visual studio code|^code$|cursor|webstorm|intellij|idea|pycharm|goland|clion|rider|android studio|xcode|sublime|notepad\+\+|windows terminal|powershell|cmd|git bash|alacritty|wezterm|vim|nvim|emacs/i],
   ['writing', /obsidian|notion|typora|bear|ulysses|scrivener|word|wps writer|markdown/i],
@@ -39,19 +45,23 @@ const APP_RULES = [
 // Title hints only refine browser/app classification locally; the title
 // itself is never stored in the situation or sent anywhere.
 const TITLE_RULES = [
+  ['meeting', /钉钉会议|正在开会|正在通话|会议进行中/i],
   ['meeting', /腾讯会议|zoom meeting|google meet|teams meeting|飞书会议/i],
   ['media', /youtube|bilibili|哔哩哔哩|netflix|爱奇艺|腾讯视频|优酷|直播/i],
+  ['office', /腾讯文档|飞书文档|金山文档|石墨文档/i],
+  ['design', /figma|即时设计|canva/i],
+  ['chat', /chatgpt|deepseek|豆包|通义千问/i],
   ['coding', /github|gitlab|stack overflow|leetcode/i]
 ];
 
 function classifyApp(app, title) {
-  const name = String(app || '').trim();
+  const name = String(app || '').trim().replace(/\.exe$/i, '');
   if (!name) return 'other';
   for (const [category, pattern] of APP_RULES) {
     if (pattern.test(name)) {
-      if (category === 'browse' && title) {
+      if ((category === 'browse' || category === 'chat') && title) {
         for (const [hinted, titlePattern] of TITLE_RULES) {
-          if (titlePattern.test(String(title))) return hinted;
+          if ((category === "browse" || hinted === "meeting") && titlePattern.test(String(title))) return hinted;
         }
       }
       return category;

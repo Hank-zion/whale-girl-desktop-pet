@@ -422,6 +422,7 @@ async function applyAutoStart(value) {
 }
 
 function describeControlAction(action) {
+  if (action.type === 'request') return action.detail;
   if (action.type === 'open_url') return `网址：${action.args.url}`;
   if (action.type === 'open_app') return '只会打开白名单里的应用。';
   if (action.type === 'lock') return '会立即锁定当前 Windows 账户，需要密码解锁。';
@@ -454,69 +455,259 @@ function confirmControlAction(action) {
   });
 }
 
-async function handleActionCommand(action, source = 'chat') {
-  if (!action) return false;
+// Both entry points share the same short-lived clarification and executor.
+const requestSession = window.PetRequests.createSession({
+  parseAction: parseLocalAction, number: parseChineseNumber
+});
 
-  if (action.type === 'task_add') {
-    const task = addTask(action.args.text);
-    if (!task) return true;
-    const text = `记下了：${action.args.text}`;
-    addMessage('assistant', text);
-    if (source === 'quick') setQuickStatus(text);
-    showSpeech(text, 3000);
-    return true;
+async function executeStep(action) {
+  const { type, args } = action;
+  if (type === 'reminder') {
+    const payload = { dueAt: Date.now() + args.ms, text: args.text };
+    if (action.timer) payload.kind = 'timer';
+    const result = await window.pet.addReminder(payload);
+    if (!result?.ok || !result.reminder) return { ok: false, message: result?.error || '提醒没设成。' };
+    requestSession.noteReminder(result.reminder);
+    if (action.timer) return { ok: true, message: action.label + '已开始。' };
+    return { ok: true, message: '已设好提醒，' + formatTaskDue(result.reminder.dueAt) + ' 提醒你「' + result.reminder.text + '」。' };
   }
-
-  if (action.type === 'focus_start') {
-    const requested = Number(action.args.minutes) || 45;
-    const minutes = Math.min(120, Math.max(5, Math.round(requested)));
-    startFocus(minutes);
-    const text = `好，专注 ${minutes} 分钟。`;
-    addMessage('assistant', text);
-    if (source === 'quick') setQuickStatus(text);
-    return true;
+  if (type === 'task_add') {
+    if (args.text.length > 120) return { ok: false, message: '待办超过 120 字，请缩短一点。' };
+    const task = addTask(args.text);
+    requestSession.noteTask(task);
+    return { ok: Boolean(task), message: task ? '已记下待办「' + taskDisplay(task) + '」。' : '待办没记上。' };
   }
-
-  if (!life.controlEnabled) {
-    const text = '先到设置 → 连接与语音里打开“允许操作电脑”，我才能做这个。';
-    addMessage('assistant', text);
-    if (source === 'quick') setQuickStatus(text, 'error');
-    showSpeech(text, 3600);
-    return true;
+  if (type === 'focus_start') {
+    if (focusEndsAt) return { ok: false, message: '已有专注计时在运行，没重开。' };
+    startFocus(args.minutes);
+    if (!(focusEndsAt > Date.now())) return { ok: false, message: '没能确认专注计时已启动。' };
+    requestSession.noteFocus(focusEndsAt);
+    return { ok: true, message: '专注计时已开始，共 ' + args.minutes + ' 分钟。' };
   }
-
-  // The badge follows the saved preference; re-sync the main-process gate
-  // before running so a missed startup IPC can never leave "控制中" lying.
-  try {
-    await window.pet.setControlEnabled(true);
-  } catch {
-    // The action call below will surface the real error.
+  const opening = type === 'open_app' || type === 'open_custom_app';
+  if (opening) requestSession.noteApp(null);
+  if (!life.controlEnabled) return { ok: false, message: '请先在设置里打开“允许操作电脑”。' };
+  if (action.confirm && !(await confirmControlAction(action))) return { ok: false, message: '已取消操作。' };
+  if (!life.controlEnabled) return { ok: false, message: '电脑控制已关闭。' };
+  await window.pet.setControlEnabled(true);
+  const result = await window.pet.runControlAction({ type, args: { ...args } });
+  if (!result?.ok) return { ok: false, message: result?.error || '未能确认「' + action.label + '」的执行结果。' };
+  if ((type === 'open_app' || type === 'open_custom_app' || type === 'volume') && result.verified !== true) {
+    return { ok: false, message: '未能确认「' + action.label + '」的执行结果。' };
   }
+  if (result.verified === false) return { ok: true, verified: false, message: result.message + '，未确认实际效果。' };
+  if (opening && result.verified === true) requestSession.noteApp(action);
+  return { ok: true, message: result.message || '已收到操作回执。' };
+}
 
-  if (action.confirm) {
-    const allowed = await confirmControlAction(action);
-    if (!allowed) {
-      addMessage('assistant', '好，取消。');
-      if (source === 'quick') setQuickStatus('已取消。');
-      return true;
+async function cancelSelectedReminders(plan) {
+  const selection = window.PetRequests.selectReminders(plan, await window.pet.listReminders());
+  if (selection.reply) return { ok: false, message: selection.reply };
+  const items = selection.items;
+  const detail = plan.all ? '取消全部 ' + items.length + ' 个尚未触发的提醒'
+    : formatTaskDue(items[0].dueAt) + ' 「' + items[0].text + '」';
+  const title = !plan.all && items[0].kind === 'timer' ? '取消这个倒计时吗？' : '确认取消提醒？';
+  if (!await confirmControlAction({ type: 'request', label: title, detail })) {
+    return { ok: true, message: !plan.all && items[0].kind === 'timer' ? '倒计时继续。' : '已保留原提醒。' };
+  }
+  let done = 0;
+  for (const item of items) {
+    const result = await window.pet.cancelReminder(item.id, item.dueAt);
+    if (result?.ok) done++;
+  }
+  return { ok: done === items.length, message: '已取消 ' + done + ' 个提醒。' +
+    (done === items.length ? '' : '其余提醒已到期或取消失败。') };
+}
+
+async function changeSelectedReminder(plan) {
+  const selection = window.PetRequests.selectReminders(plan, await window.pet.listReminders());
+  if (selection.reply) return { ok: false, message: selection.reply };
+  const item = selection.items[0];
+  if (life.tasks?.some(task => task.reminderId === item.id)) {
+    return { ok: false, message: '这条提醒属于日程，请直接修改对应日程的时间。' };
+  }
+  const dueAt = (plan.change.offset ? item.dueAt : Date.now()) + plan.change.ms;
+  const result = await window.pet.rescheduleReminder({ id: item.id, expectedDueAt: item.dueAt, dueAt });
+  if (!result?.ok || result.reminder?.id !== item.id || result.reminder.dueAt !== dueAt) {
+    return { ok: false, message: result?.error || '没能确认提醒的新时间。' };
+  }
+  requestSession.noteReminder(result.reminder);
+  return { ok: true, message: '「' + result.reminder.text + '」已改到' + formatTaskDue(dueAt) + '提醒。' };
+}
+
+async function handleReport(plan) {
+  let file = plan.file;
+  let lookup = plan.lookup;
+  let warning = '';
+  if (!file) {
+    const { query, day, contains, pick, scope } = plan;
+    const result = await window.pet.findReports({ query, day, contains, pick, scope });
+    if (!result?.ok) return { ok: false, message: result?.error || '没能读取文档目录。' };
+    lookup = { query, day, contains, scope: result.scope, chosen: Boolean(pick || plan.chosen) };
+    const files = result.files;
+    if (result.partial) warning = '部分文件未能检查，结果可能不完整。';
+    if (!files.length) {
+      requestSession.noteFiles([], plan.summary, plan.follow, lookup);
+      return { ok: false, message: warning + '在' + (lookup.chosen ? '所选文件夹' : '“文档\\鲸小深”') +
+        '没找到匹配项。只查本层 TXT、MD 和 DOCX。可以说“换个文件夹找”。' };
     }
+    if (files.length > 1 || result.partial) {
+      requestSession.noteFiles(files, plan.summary, plan.follow, lookup);
+      const lines = files.map((f,i) => (i+1) + '. ' + f.name + '（' + formatTaskDue(f.mtimeMs) + '）' + (f.excerpt ? '\n   ' + f.excerpt : ''));
+      return { ok: true, message: warning + '请选一份，例如“' + (files.length > 1 ? '第二份' : '第一份') + '”，也可以补充正文线索。\n' + lines.join('\n') };
+    }
+    file = files[0];
   }
+  if (plan.reveal) {
+    const result = await window.pet.revealReport(file);
+    if (result?.ok) requestSession.noteSelection(file, lookup, plan.selection);
+    return { ok: Boolean(result?.ok), message: result?.ok ? '已请求资源管理器选中「' + file.name + '」。' : (result?.error || '没能定位这份资料。') };
+  }
+  let message;
+  if (!plan.summary) {
+    message = '找到「' + file.name + '」，' + formatTaskDue(file.mtimeMs) + '修改。' +
+      (file.excerpt ? '\n' + file.excerpt + '\n' : '') + (plan.follow ? '' : '可以说“总结一下”或“打开所在文件夹”。');
+  } else {
+    const result = await window.pet.summarizeReport(file);
+    if (!result?.ok) return { ok: false, message: (result?.error || '没能完成总结。') + (plan.follow ? '后续提醒未设置。' : '') };
+    message = '「' + file.name + '」\n' + result.content;
+    if (result.incomplete && plan.follow) return { ok: false, message: message + '\n总结未完成，后续提醒未设置。' };
+  }
+  requestSession.noteSelection(file, lookup, plan.selection);
+  if (!plan.follow) return { ok: true, message };
+  const next = await window.PetRequests.runSteps([plan.follow], executeStep);
+  return { ok: next.ok, message: message + '\n' + next.message };
+}
 
+async function confirmDocumentSearch(proposal, source) {
+  const dates = { today: '今天', yesterday: '昨天', week: '本周', last_week: '上周', month: '本月', last_month: '上个月', recent: '最近七天' };
+  const { query, contains, day, summary } = proposal;
+  const details = ['范围为“文档\\鲸小深”本层', dates[day] && dates[day] + '修改',
+    query && '关键词「' + query + '」', contains && '正文含「' + contains + '」', summary && '找到后总结'].filter(Boolean);
+  const accepted = await confirmControlAction({ type: 'request', label: '按这些线索查找文档吗？', detail: details.join('，') });
+  const plan = accepted ? { report: true, query, day, contains, summary } : { report: true, reply: '好，没有查找。' };
+  await handleRequest(plan, source);
+}
+
+async function handleRecentRequest(plan) {
+  const state = plan.inspect;
+  if (state.kind === 'focus') {
+    const remaining = focusEndsAt - Date.now();
+    if (remaining <= 0 || state.until !== focusEndsAt) {
+      requestSession.noteFocus(0);
+      return { ok: false, message: '刚才的专注计时已结束或改变。' };
+    }
+    if (plan.minutes) {
+      if (remaining + plan.minutes * 60000 > 120 * 60000) {
+        return { ok: false, message: '延长后剩余专注时间会超过 120 分钟，计时没改。' };
+      }
+      focusEndsAt += plan.minutes * 60000;
+      tickFocus();
+    }
+    requestSession.noteFocus(focusEndsAt);
+    const minutes = Math.ceil((focusEndsAt - Date.now()) / 60000);
+    return { ok: true, message: (plan.minutes ? '已延长 ' + plan.minutes + ' 分钟。' : '') + '专注还剩 ' + minutes + ' 分钟。' };
+  }
+  const task = life.tasks.find(item => item.id === state.id);
+  const matches = () => task && life.tasks.includes(task) && !task.done && task.text === state.text &&
+    task.dueAt === state.dueAt && Date.now() < state.until;
+  if (!matches()) {
+    requestSession.noteTask(null);
+    return { ok: false, message: '刚才的待办已完成、变更或移除，其他待办没动。' };
+  }
+  if (!plan.complete) return { ok: true, message: '刚才记下的待办是「' + taskDisplay(task) + '」。' };
+  if (task.reminderId && !await confirmControlAction({ type: 'request', label: '完成待办并取消对应提醒吗？', detail: taskDisplay(task) })) {
+    return { ok: true, message: '已保留待办和提醒。' };
+  }
+  if (!matches()) return { ok: false, message: '待办已变更或过期，这次没动。' };
+  task.done = true;
+  life.totalDone = (life.totalDone || 0) + 1;
+  requestSession.noteTask(null);
+  await clearTaskReminder(task);
+  saveLife();
+  renderTasks();
+  return { ok: true, message: '已完成待办「' + task.text + '」。' };
+}
+
+async function handleCountdown(cancel) {
+  const now = Date.now();
+  const timers = (await window.pet.listReminders()).filter(r => r.kind === 'timer' && !r.fired && r.dueAt > now)
+    .sort((a, b) => a.dueAt - b.dueAt);
+  if (!timers.length) return { ok: true, message: '现在没有进行中的倒计时。' };
+  const remaining = item => {
+    const seconds = Math.ceil((item.dueAt - now) / 1000);
+    const mins = Math.floor(seconds / 60);
+    return (mins ? mins + '分' : '') + (seconds % 60 ? (seconds % 60) + '秒' : '钟');
+  };
+  if (!cancel) {
+    return { ok: true, message: timers.length === 1 ? '倒计时还剩 ' + remaining(timers[0]) + '。'
+      : '有 ' + timers.length + ' 个倒计时，最近一个还剩 ' + remaining(timers[0]) + '。' };
+  }
+  if (timers.length > 1 && cancel !== 'soonest') {
+    return { ok: false, message: '有 ' + timers.length + ' 个倒计时，最短的还剩 ' + remaining(timers[0]) + '。可以说“取消最先到期的倒计时”。' };
+  }
+  const { id, dueAt } = timers[0];
+  return cancelSelectedReminders({ target: { id, dueAt } });
+}
+
+async function runRequest(plan) {
+  if (plan.timerStatus || plan.timerCancel) return handleCountdown(plan.timerCancel);
+  if (plan.reply) return { ok: true, message: plan.reply };
+  if (plan.report) return handleReport(plan);
+  if (plan.inspect) return handleRecentRequest(plan);
+  if (plan.inspectReminder) {
+    const selection = window.PetRequests.selectReminders(plan, await window.pet.listReminders());
+    if (selection.reply) {
+      requestSession.noteReminder(null);
+      return { ok: false, message: selection.reply };
+    }
+    const item = selection.items[0];
+    return { ok: true, message: '刚才的提醒是' + formatTaskDue(item.dueAt) + '「' + item.text + '」。' };
+  }
+  if (plan.change) return changeSelectedReminder(plan);
+  if (typeof plan.cancel === 'string') return cancelSelectedReminders(plan);
+  const result = await window.PetRequests.runSteps(plan.actions, executeStep);
+  const [first, next] = plan.actions;
+  if (!result.ok && result.failedStep === first && plan.actions.length === 2 &&
+      ['open_app', 'open_custom_app'].includes(first.type) && next.type === 'reminder') {
+    const instruction = next.timer ? '倒计时没启动，可说“只设倒计时”。'
+      : '没设「' + next.args.text.slice(0, 40) + '」提醒，可说“只设提醒”。';
+    result.message = result.message.replace(/后续操作未执行。$/, '') + instruction;
+    requestSession.offerReminder(next);
+  }
+  const reminders = plan.actions.filter(step => step.type === 'reminder');
+  if (reminders.length && (!result.ok || plan.actions.at(-1)?.type !== 'reminder' || reminders.length > 1)) requestSession.noteReminder(null);
+  return result;
+}
+
+async function confirmProposal(commands) {
+  const actions = requestSession.proposal(commands);
+  if (!actions) return '这份操作计划里有我无法确认的步骤，没执行。请换个说法。';
+  const detail = actions.map((action, i) => (i + 1) + '. ' + action.label).join('　');
+  const allowed = await confirmControlAction({ type: 'request', label: '按这个顺序做吗？', detail });
+  if (!allowed) return '好，没执行。';
+  return (await runRequest({ actions })).message;
+}
+
+async function handleRequest(plan, source) {
+  const quick = source === 'quick';
+  setBusy(true);
+  if (quick) setQuickBusy(true);
   let result;
   try {
-    result = await window.pet.runControlAction({ type: action.type, args: { ...action.args } });
+    result = await runRequest(plan);
   } catch {
-    result = { ok: false, error: '执行失败，请检查系统权限。' };
+    result = { ok: false, message: '没能确认执行结果，请检查一下。' };
+  } finally {
+    setBusy(false);
+    if (quick) setQuickBusy(false);
   }
-
-  const text = result.ok
-    ? (result.message || `好，${action.label || '完成了'}。`)
-    : `没做成：${result.error || '未知错误'}`;
-  addMessage('assistant', text);
-  if (source === 'quick') setQuickStatus(text, result.ok ? '' : 'error');
-  showSpeech(text, result.ok ? 3200 : 4200);
-  if (speakReplies) speakReply(text);
-  return true;
+  // Document results stay out of later cloud chat context and voice services.
+  addMessage('assistant', result.message, { record: !plan.report });
+  const preview = plan.report && result.message.length > 110 ? '内容较长，请展开聊天查看。' : result.message;
+  if (quick) setQuickStatus(preview, result.ok ? '' : 'error');
+  showSpeech(preview, 4800);
+  if (speakReplies && !plan.report) speakReply(result.message);
 }
 
 function scrollToLatest() {
@@ -586,6 +777,7 @@ function showSpeech(text, duration) {
 }
 
 function showIdleSpeech(text, duration) {
+  if (isQuietTime()) return;
   if (speechPersistent) return;
   showSpeech(text, duration);
 }
@@ -1340,52 +1532,6 @@ function parseChineseNumber(value) {
   return CN_NUMBERS[text];
 }
 
-function parseReminder(text) {
-  const raw = String(text || '').trim();
-  if (!raw) return null;
-  const number = '(?:\\d+(?:\\.\\d+)?|半|[零〇一二两三四五六七八九十]+)';
-  const unit = '(?:秒钟?|分钟|分|小时|钟头)';
-  const verb = '(?:提醒我|提醒一下我|叫我|喊我|提醒)';
-  let match = raw.match(new RegExp(`(${number})\\s*(${unit})\\s*(?:后|以后|之后)\\s*${verb}`));
-  if (!match) match = raw.match(new RegExp(`${verb}\\s*(?:在)?\\s*(${number})\\s*(${unit})\\s*(?:后|以后|之后)`));
-  if (!match) match = raw.match(new RegExp(`(${number})\\s*(${unit})\\s*(?:后|以后|之后)\\s*(?:提醒我|叫我|喊我)`));
-  if (!match) return null;
-  const amount = parseChineseNumber(match[1]);
-  if (!Number.isFinite(amount) || amount <= 0) return null;
-  const unitText = match[2];
-  const seconds = amount * (unitText.startsWith('秒') ? 1 : unitText.startsWith('分') ? 60 : 3600);
-  if (seconds < 5 || seconds > 7 * 24 * 3600) return null;
-  const rest = raw
-    .replace(match[0], '')
-    .replace(/^[，,。.!！?？\s]+|[，,。.!！?？\s]+$/g, '')
-    .replace(/^(?:一下|一声)\s*/, '')
-    .trim();
-  return {
-    dueAt: Date.now() + seconds * 1000,
-    text: rest || '时间到了。',
-    label: `${match[1]}${unitText}后`
-  };
-}
-
-async function handleReminderCommand(text) {
-  const reminder = parseReminder(text);
-  if (!reminder) return '';
-  const result = await window.pet.addReminder({ dueAt: reminder.dueAt, text: reminder.text });
-  if (!result.ok) return result.error || '设提醒失败。';
-  const time = new Date(reminder.dueAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
-  const suffix = reminder.text === '时间到了。' ? '' : `，提醒你：${reminder.text}`;
-  return `好，${reminder.label}（${time}）叫你${suffix}。`;
-}
-
-async function handleCancelReminderCommand(text) {
-  if (!/(?:取消|不用|关掉|删除).{0,5}(?:提醒|叫|闹钟)|不用叫了|别叫了/.test(String(text || ''))) return '';
-  const reminders = await window.pet.listReminders();
-  for (const reminder of reminders) {
-    await window.pet.cancelReminder(reminder.id);
-  }
-  return reminders.length ? `取消了 ${reminders.length} 个提醒。` : '现在没有待提醒的事。';
-}
-
 function playReminderChime() {
   try {
     const ctx = new AudioContext();
@@ -1441,13 +1587,20 @@ function deferReminder(type, reminder, text) {
   deferredReminders.push({ type, reminder, text, at: Date.now() });
 }
 
+function isQuietTime() {
+  return Boolean(focusEndsAt || perceptionSituation?.quiet);
+}
+
+let reminderDrainTimer = null;
 function flushDeferredReminders() {
-  if (perceptionSituation?.quiet || !deferredReminders.length) return;
-  const queued = deferredReminders.splice(0);
-  for (const item of queued) {
-    if (item.type === 'schedule') displayScheduleReminder(item.reminder);
-    else displayTimerReminder(item.text);
-  }
+  if (isQuietTime() || !deferredReminders.length || reminderDrainTimer) return;
+  const item = deferredReminders.shift();
+  if (item.type === 'schedule') displayScheduleReminder(item.reminder);
+  else displayTimerReminder(item.text);
+  reminderDrainTimer = setTimeout(() => {
+    reminderDrainTimer = null;
+    flushDeferredReminders();
+  }, 10000);
 }
 
 function notePerception(situation) {
@@ -1480,7 +1633,7 @@ function notePerception(situation) {
     // 挥手打招呼；播不了（比如正被拎着）就退回原来的蹦一下
     if (!playPetAnimation('wave')) bounce();
   }
-  if (!situation || !situation.quiet) flushDeferredReminders();
+  flushDeferredReminders();
 }
 
 function refreshDrivesStatus() {
@@ -1495,7 +1648,7 @@ function refreshDrivesStatus() {
 
 function initiativeBlocked() {
   return sleeping || dragging || petting || document.hidden || isPanelOpen()
-    || Boolean(focusEndsAt) || Boolean(perceptionSituation?.quiet)
+    || isQuietTime()
     || Boolean(perceptionSituation?.away);
 }
 
@@ -1613,8 +1766,8 @@ function checkProactive() {
   if (!lastForegroundApp || !foregroundStartedAt) return;
   if (Date.now() - foregroundStartedAt < 50 * 60 * 1000) return;
   if (Date.now() - lastProactiveAt < 90 * 60 * 1000) return;
-  if (sleeping || focusEndsAt || document.hidden || isPanelOpen()) return;
-  if (perceptionSituation?.quiet || perceptionSituation?.away) return;
+  if (sleeping || document.hidden || isPanelOpen()) return;
+  if (isQuietTime() || perceptionSituation?.away) return;
   if (!PRODUCTIVE_APPS.has(lastForegroundApp)) return;
   const hour = new Date().getHours();
   if (hour >= 23 || hour < 7) return;
@@ -1629,7 +1782,7 @@ const WATER_RE = /(喝水|饮水|补水|一杯水|水杯|水\s*\d*\s*(?:ml|毫�
 const WALK_RE = /(散步|走走|走两步|活动一下|休息一下)/i;
 
 function playSprayAction() {
-  if (perceptionSituation?.quiet) return;
+  if (isQuietTime()) return;
   if (sleeping || dragging || previewAnimation === 'spray') return;
   playIdleAction('spray');
 }
@@ -1965,9 +2118,9 @@ async function showSettings(from = 'pet') {
     : '开启后麦克风常开，按 ASR 计费；隐藏到托盘会暂停。';
   if (elements.localWakeEnabled) elements.localWakeEnabled.checked = Boolean(life.localWake);
   if (life.localWake) {
-    updateLocalWakeStatus('本地待命中：喊“鲸小深”开始持续对话，待机音频不上传。');
+    updateLocalWakeStatus('本地待命中：喊“大肥鱼”开始持续对话，待机音频不上传。');
   } else {
-    updateLocalWakeStatus('本地识别“鲸小深”，待机音频不上传；唤醒后进入持续对话。需要 Windows 中文语音组件。');
+    updateLocalWakeStatus('本地识别“大肥鱼”，待机音频不上传；唤醒后进入持续对话。');
   }
   elements.micSensitivity.value = micSensitivity;
   elements.notificationsEnabled.checked = life.notifications !== false;
@@ -2077,6 +2230,66 @@ function syncWindowMode() {
 
 /* ---------------- 聊天 ---------------- */
 
+function rememberWhale(event) {
+  const today = todayKey();
+  const book = life.whaleBook ||= { days:0, entries:[] };
+  if (book.date !== today) { book.days++; book.date=today; }
+  if (!book.entries.some(x=>x.day===today && x.event===event)) {
+    book.entries.unshift({day:today,event});
+    book.entries.length=Math.min(book.entries.length,30);
+  }
+  book.last=Date.now();
+  book.event=event;
+  saveLife();
+}
+function whaleMood() {
+  if (sleeping) return '困了';
+  if (isQuietTime()) return '安静陪伴';
+  const book=life.whaleBook;
+  if (!book || Date.now()-book.last>1800000) return '平静';
+  return book.event==='一起完成专注' ? '满足' : '开心';
+}
+function whaleStatus() {
+  const days=life.whaleBook?.days || 0;
+  const score=Math.min(100,Math.round(life.affinity*0.6)+Math.min(days,20)*2);
+  return whaleMood()+' · '+(score>=70?'老搭档':score>=25?'熟悉':'初识')+' '+score+'/100 · 互动 '+days+' 天';
+}
+async function planWithWhale(text, quick) {
+  const task=text.replace(/^AI拆解[：: ]*/i,'').trim();
+  const reply=msg=>{
+    addMessage('assistant',msg,{record:false});
+    if (quick) { showSpeech(msg, 12000); setQuickStatus('点击气泡可展开完整对话'); }
+  };
+  addMessage('user',text,{record:false});
+  if (!task) return reply('例如，AI拆解 准备周五汇报');
+  if (!appState.hasApiKey) return reply('请先在设置里连接 DeepSeek。');
+  const lock=quick ? setQuickBusy : setBusy;
+  lock(true);
+  if (quick) setQuickStatus("正在拆解任务…");
+  try {
+    const result=await window.pet.sendChat({
+      messages:[{role:'user',content:task}],
+      context:'把这项任务拆成3至5个步骤，逐项写预计时间和验收标准，最后给出现在能做的第一步。只给建议，不执行。'
+    });
+    reply(result.ok ? result.content : '拆解失败，'+result.error);
+  } catch { reply('暂时无法连接，请稍后再试。'); }
+  finally { lock(false); }
+}
+function whaleCommand(input) {
+  const text=input.trim().replace(/[。！？?！]+$/,'');
+  if (text==='鲸鱼状态') return whaleStatus();
+  if (text==='共同经历') return life.whaleBook?.entries.slice(0,5).map(x=>x.day+' '+x.event).join('，') || '还没有记录。摸摸我的头，记下第一天吧。';
+  if (text==='今日清单') {
+    const tasks=life.tasks.filter(t=>!t.done);
+    return tasks.length ? tasks.map((t,i)=>(i+1)+'. '+t.text).join('\n') : '没有未完成的待办。';
+  }
+  if (text==='潜水' || text==='回声定位') {
+    if (sleeping || dragging || previewAnimation) return '等我停下来再试。';
+    playIdleMotion(text==='潜水'?'dive':'sonar');
+    return text==='潜水'?'咕噜，潜下去啦。':'收到你的回声啦。';
+  }
+  return '';
+}
 function buildChatContext() {
   const pending = life.tasks
     .filter((task) => !task.done)
@@ -2092,6 +2305,7 @@ function buildChatContext() {
       ? `未完成：${pending.slice(0, 8).map((task) => taskDisplay(task)).join('；')}。`
       : '',
     focus,
+    '桌宠心情和熟悉度：'+whaleStatus(),
     `桌宠状态：${MODE_TEXT[mode] || mode}。`
   ].filter(Boolean).join('\n');
 }
@@ -2341,6 +2555,7 @@ async function handleScheduleCommand(text) {
     }
     const task = addTask(body);
     if (!task) return '没看清要加什么。';
+    requestSession.noteTask(task);
     if (schedule) return `好，已加到日程：${formatTaskDue(task.dueAt)} ${task.text}。`;
     return `好，已加到待办：${task.text}。没有识别到时间。`;
   }
@@ -2536,33 +2751,31 @@ async function sendCurrentMessage() {
 
   elements.chatInput.value = '';
   elements.chatInput.style.height = 'auto';
-  addMessage('user', text);
+  if (/^AI拆解/i.test(text)) { requestSession.pause(); return planWithWhale(text,false); }
+  const local = whaleCommand(text);
+  if (local) {
+    requestSession.pause();
+    addMessage('user',text,{record:false});
+    addMessage('assistant',local,{record:false});
+    return;
+  }
   if (isWalkCommand(text)) {
+    addMessage('user', text);
+    requestSession.pause();
     addMessage('assistant', '好，起来走两步。');
     showWalkScene('voice');
     return;
   }
-  const action = parseLocalAction(text);
-  if (action) {
-    await handleActionCommand(action, 'chat');
+  const plan = requestSession.plan(text);
+  addMessage('user', text, { record: !plan?.report });
+  if (plan) {
+    await handleRequest(plan, 'chat');
     return;
   }
   const memoryReply = await handleMemoryCommand(text);
   if (memoryReply) {
     addMessage('assistant', memoryReply);
     if (speakReplies) speakReply(memoryReply);
-    return;
-  }
-  const reminderReply = await handleReminderCommand(text);
-  if (reminderReply) {
-    addMessage('assistant', reminderReply);
-    if (speakReplies) speakReply(reminderReply);
-    return;
-  }
-  const cancelReminderReply = await handleCancelReminderCommand(text);
-  if (cancelReminderReply) {
-    addMessage('assistant', cancelReminderReply);
-    if (speakReplies) speakReply(cancelReminderReply);
     return;
   }
   const agentTaskReply = await handleAgentTaskCommand(text);
@@ -2594,7 +2807,7 @@ async function sendCurrentMessage() {
   if (!appState.hasApiKey) {
     await new Promise((resolve) => setTimeout(resolve, 450));
     removeTyping();
-    const reply = localSecretaryReply(text) || window.pet.localReply(text);
+    const reply = window.PetRequests.plainReply(text, localSecretaryReply(text) || window.pet.localReply(text));
     addMessage('assistant', reply);
     if (speakReplies) speakReply(reply);
     showSpeech(reply.length > 26 ? '想认真聊天的话，先帮我连接 DeepSeek 吧。' : reply);
@@ -2613,8 +2826,10 @@ async function sendCurrentMessage() {
       addMessage('assistant', `连接没成功：${result.error}`, { record: false });
       showSpeech('连接遇到一点小状况，打开设置看看吧。');
     } else {
-      addMessage('assistant', result.content);
-      if (speakReplies) speakReply(result.content);
+      if (result.proposal?.type === 'document_search') return await confirmDocumentSearch(result.proposal, 'chat');
+      const reply = result.proposal ? await confirmProposal(result.proposal) : window.PetRequests.plainReply(text, result.content);
+      addMessage('assistant', reply);
+      if (speakReplies) speakReply(reply);
     }
   } catch (error) {
     removeTyping();
@@ -2776,6 +2991,19 @@ async function streamChatReply() {
       throw new Error(started?.error || '连接没成功。');
     }
     const endEvent = await finished;
+    if (endEvent.proposal && sessionId === speechSessionId) {
+      stopThinking();
+      setQuickStatus('');
+      if (endEvent.proposal.type === 'document_search') {
+        messageEl.remove();
+        voiceReplyActive = false;
+        await confirmDocumentSearch(endEvent.proposal, 'quick');
+        return '';
+      }
+      fullText = await confirmProposal(endEvent.proposal);
+      if (bubble) bubble.textContent = fullText;
+      rest = fullText;
+    }
     if (endEvent.type === 'error') {
       throw new Error(endEvent.error || '连接没成功。');
     }
@@ -2803,7 +3031,25 @@ async function streamChatReply() {
 async function askFromQuick(text, options = {}) {
   const value = String(text || '').trim();
   if (!value || quickBusy || busy) return;
+  if (/^AI拆解/i.test(value)) {
+    requestSession.pause();
+    if (isRecording) stopVoiceInput(true);
+    elements.quickInput.value='';
+    return planWithWhale(value,true);
+  }
+  const local = whaleCommand(value);
+  if (local) {
+    requestSession.pause();
+    if (isRecording) stopVoiceInput(true);
+    elements.quickInput.value='';
+    addMessage('user',value,{record:false});
+    addMessage('assistant',local,{record:false});
+    showSpeech(local, 8000);
+    setQuickStatus('');
+    return;
+  }
   if (isWalkCommand(value)) {
+    requestSession.pause();
     if (isRecording) stopVoiceInput(true);
     elements.quickInput.value = '';
     addMessage('user', value);
@@ -2813,12 +3059,12 @@ async function askFromQuick(text, options = {}) {
     showWalkScene('voice');
     return;
   }
-  const earlyAction = parseLocalAction(value);
-  if (earlyAction) {
+  const plan = requestSession.plan(value);
+  if (plan) {
     if (isRecording) stopVoiceInput(true);
     elements.quickInput.value = '';
-    addMessage('user', value);
-    await handleActionCommand(earlyAction, 'quick');
+    addMessage('user', value, { record: !plan.report });
+    await handleRequest(plan, 'quick');
     if (!elements.quickTalk.classList.contains('is-hidden')) elements.quickInput.focus();
     return;
   }
@@ -2830,26 +3076,6 @@ async function askFromQuick(text, options = {}) {
     addMessage('assistant', memoryReply);
     setQuickStatus(memoryReply);
     if (speakReplies) speakReply(memoryReply);
-    return;
-  }
-  const reminderReply = await handleReminderCommand(value);
-  if (reminderReply) {
-    if (isRecording) stopVoiceInput(true);
-    elements.quickInput.value = '';
-    addMessage('user', value);
-    addMessage('assistant', reminderReply);
-    setQuickStatus(reminderReply);
-    if (speakReplies) speakReply(reminderReply);
-    return;
-  }
-  const cancelReminderReply = await handleCancelReminderCommand(value);
-  if (cancelReminderReply) {
-    if (isRecording) stopVoiceInput(true);
-    elements.quickInput.value = '';
-    addMessage('user', value);
-    addMessage('assistant', cancelReminderReply);
-    setQuickStatus(cancelReminderReply);
-    if (speakReplies) speakReply(cancelReminderReply);
     return;
   }
   const agentTaskReply = await handleAgentTaskCommand(value);
@@ -2894,13 +3120,6 @@ async function askFromQuick(text, options = {}) {
   if (isRecording) stopVoiceInput(true);
   elements.quickInput.value = '';
   addMessage('user', value);
-  const action = parseLocalAction(value);
-  if (action) {
-    await handleActionCommand(action, 'quick');
-    if (!elements.quickTalk.classList.contains('is-hidden')) elements.quickInput.focus();
-    return;
-  }
-
   busy = true;
   setBusy(true);
   quickBusy = true;
@@ -2913,8 +3132,8 @@ async function askFromQuick(text, options = {}) {
     let reply = '';
     if (!appState.hasApiKey) {
       await new Promise((resolve) => setTimeout(resolve, 360));
-      reply = localSecretaryReply(value) || window.pet.localReply(value);
-    } else if (options.voice) {
+      reply = window.PetRequests.plainReply(value, localSecretaryReply(value) || window.pet.localReply(value));
+    } else if (options.voice && !window.PetRequests.needsControlReceipt(value)) {
       reply = await streamChatReply();
       setQuickStatus('');
       bounce();
@@ -2931,7 +3150,8 @@ async function askFromQuick(text, options = {}) {
         showSpeech('连接遇到一点小状况，打开设置看看吧。', 3600);
         return;
       }
-      reply = result.content;
+      if (result.proposal?.type === 'document_search') return await confirmDocumentSearch(result.proposal, 'quick');
+      reply = result.proposal ? await confirmProposal(result.proposal) : window.PetRequests.plainReply(value, result.content);
     }
 
     addMessage('assistant', reply);
@@ -3053,7 +3273,7 @@ function cleanupAudio() {
 function isContinuousExit(text) {
   const value = String(text || '').replace(/[\s，。！？!?、,.]/g, '');
   return /^(结束|退出|关闭|停止)(一下)?(连续)?(对话|聊天)?$/.test(value)
-    || /^(先这样|不聊了|再见|拜拜|下次再聊|今天就到这)$/.test(value);
+    || /^(先这样|不聊了|再见|拜拜|下次再聊|今天就到这|退下吧|退下)$/.test(value);
 }
 
 function isContinuousStart(text) {
@@ -3134,12 +3354,12 @@ async function setLocalWakeMode(value) {
       life.localWake = false;
       saveLife();
       if (elements.localWakeEnabled) elements.localWakeEnabled.checked = false;
-      updateLocalWakeStatus('本地唤醒启动失败，检查 Windows 中文语音组件。', true);
+      updateLocalWakeStatus('本地唤醒启动失败，检查 Vosk 离线唤醒组件。', true);
       return false;
     }
     life.localWake = true;
     saveLife();
-    updateLocalWakeStatus('本地待命中：喊“鲸小深”开始持续对话，待机音频不上传。');
+    updateLocalWakeStatus('本地待命中：喊“大肥鱼”开始持续对话，待机音频不上传。');
     return true;
   }
   life.localWake = false;
@@ -3187,6 +3407,43 @@ function scheduleContinuousAfterReply(delay = 250) {
   continuousResumeTimer = setTimeout(wait, delay);
 }
 
+// Use audio duration so a delayed renderer callback cannot end a sentence.
+function createVoiceDetector(rate) {
+  let noise = 0.002, elapsed = 0, lastVoice = 0, voiced = 0, started = false;
+  return samples => {
+    const duration = samples.length / rate;
+    elapsed += duration;
+    let sum = 0;
+    for (const sample of samples) sum += sample * sample;
+    const rms = Math.sqrt(sum / Math.max(1, samples.length));
+    const threshold = Math.max(0.0045, Math.min(0.012, noise * 2.6));
+    if (rms > (started ? threshold * 0.72 : threshold)) {
+      lastVoice = elapsed;
+      voiced += duration;
+      if (!started && voiced >= 0.1) {
+        started = true;
+        return 'start';
+      }
+    } else {
+      voiced = 0;
+      if (!started) noise += (rms - noise) * 0.12;
+    }
+    if (started && elapsed - lastVoice >= 1.35) return 'finish';
+    if (!started && elapsed >= 12) return 'empty';
+    return 'wait';
+  };
+}
+
+// Only boost quiet utterances. Never amplify silence or clip peaks.
+function levelVoice(samples) {
+  let peak = 0;
+  for (const value of samples) peak = Math.max(peak, Math.abs(value));
+  if (peak < 0.005 || peak >= 0.65) return samples;
+  const gain = Math.min(4, 0.65 / peak);
+  for (let i = 0; i < samples.length; i++) samples[i] *= gain;
+  return samples;
+}
+
 async function startVoiceInput() {
   if (quickBusy) return;
   if (!appState.hasApiKey) {
@@ -3228,27 +3485,18 @@ async function startVoiceInput() {
     gainNode.gain.value = 0;
     recordChunks = [];
     isRecording = true;
-    let heardSpeech = false;
-    let lastVoiceAt = performance.now();
-    const startedAt = performance.now();
+    const detector = createVoiceDetector(audioCtx.sampleRate);
+    const leadFrames = Math.ceil(0.5 * audioCtx.sampleRate / processor.bufferSize);
     processor.onaudioprocess = (event) => {
       if (!isRecording) return;
       const data = event.inputBuffer.getChannelData(0);
       recordChunks.push(new Float32Array(data));
-      let sum = 0;
-      for (let index = 0; index < data.length; index += 4) sum += data[index] * data[index];
-      const rms = Math.sqrt(sum / Math.max(1, data.length / 4));
-      const now = performance.now();
-      if (rms > 0.012) {
-        heardSpeech = true;
-        lastVoiceAt = now;
-        return;
-      }
-      if (heardSpeech && now - lastVoiceAt > 1100) {
+      const state = detector(data);
+      // Retain soft initial consonants and discard a long wait before speech.
+      if (state === 'start' && recordChunks.length > leadFrames) recordChunks = recordChunks.slice(-leadFrames);
+      if (state === 'finish') {
         stopVoiceInput();
-        return;
-      }
-      if (!heardSpeech && now - startedAt > 12000) {
+      } else if (state === 'empty') {
         stopVoiceInput(true);
         setQuickStatus('没有听到声音。', 'error');
       }
@@ -3312,7 +3560,7 @@ function stopVoiceInput(discard = false) {
     if (continuousVoiceActive) scheduleContinuousListening(700);
     return;
   }
-  const downsampled = downsampleBuffer(merged, sampleRate, 16000);
+  const downsampled = levelVoice(downsampleBuffer(merged, sampleRate, 16000));
   const wav = encodeWav(downsampled, 16000);
   transcribeAndAsk(bufferToBase64(wav));
 }
@@ -3979,6 +4227,7 @@ function addTaskFromInput() {
   const time = elements.taskTime.value;
   const text = elements.taskInput.value.trim();
   const task = addTask(time ? `${time} ${text}` : text);
+  if (task) requestSession.noteTask(task);
   if (task) {
     elements.taskInput.value = '';
     elements.taskTime.value = '';
@@ -4046,6 +4295,7 @@ function startFocus(minutes = 45) {
   clearTimeout(onboardTimer);
   if (focusEndsAt) return;
   focusEndsAt = Date.now() + minutes * 60 * 1000;
+  requestSession.noteFocus(focusEndsAt);
   breakUntil = 0;
   elements.focusChip.classList.remove('is-hidden');
   elements.startFocus.disabled = true;
@@ -4064,14 +4314,17 @@ function endFocus(stopped = true) {
   clearInterval(focusTimer);
   focusTimer = null;
   focusEndsAt = 0;
+  requestSession.noteFocus(0);
   breakUntil = Date.now() + 5 * 60 * 1000;
   elements.focusChip.classList.add('is-hidden');
   elements.startFocus.disabled = false;
   elements.startFocus.textContent = '专注 45 分钟';
   setMode('rest');
-  if (!stopped) notifyDesktop('专注结束', '起来活动一下，喝口水。');
-  showSpeech(stopped ? '好，先到这里。' : line('focusEnd'), 4800);
+  if (!stopped && !isQuietTime()) notifyDesktop('专注结束', '起来活动一下，喝口水。');
+  if (stopped || !isQuietTime()) showSpeech(stopped ? '好，先到这里。' : line('focusEnd'), 4800);
+  if (!stopped) rememberWhale('一起完成专注');
   if (!stopped) playSprayAction();
+  flushDeferredReminders();
   lastInteraction = Date.now();
 }
 
@@ -4244,7 +4497,8 @@ function noteProactive() {
 }
 
 function idleAction() {
-  if (sleeping || dragging || petting || focusEndsAt || document.hidden || isPanelOpen()) return;
+  if (!canIdleAction()) return;
+  if (sleeping || dragging || petting || document.hidden || isPanelOpen()) return;
   if (Date.now() - lastInteraction < 12000) return;
 
   const roll = Math.random();
@@ -4280,6 +4534,7 @@ function morningBrief() {
 }
 
 function checkRituals() {
+  if (isQuietTime()) return;
   if (document.hidden || isPanelOpen()) return;
   const now = new Date();
   const today = todayKey(now);
@@ -4301,6 +4556,7 @@ function checkRituals() {
 }
 
 function checkTaskReminder() {
+  if (isQuietTime()) return;
   if (life.notifications === false) return;
   const pending = life.tasks.filter((task) => !task.done);
   if (!pending.length) return;
@@ -4322,7 +4578,7 @@ function tickLife() {
   if (!sleeping && !focusEndsAt && !isPanelOpen()) {
     const hour = new Date().getHours();
     const limit = (hour >= 23 || hour < 6) ? 70000 : 180000;
-    if (Date.now() - lastInteraction > limit) goToSleep();
+    if (Date.now() - lastInteraction > limit) goToSleep(isQuietTime());
   }
   if (!sleeping) refreshMode();
 }
@@ -4346,6 +4602,8 @@ function blink() {
 /* ---------------- 活感：待机小动作 ---------------- */
 
 const IDLE_ACTIONS = [
+  { name: 'dive', duration: 2300, weight: 2, modes: ['rest'] },
+  { name: 'sonar', duration: 1900, weight: 1, modes: ['rest','night'] },
   { name: 'sway', duration: 2800, weight: 3 },
   { name: 'tilt', duration: 2200, weight: 2, modes: ['work', 'rest', 'night', 'focus'] },
   { name: 'peek', duration: 2000, weight: 2 },
@@ -4402,7 +4660,7 @@ const PET_ANIMATIONS = {
   swim: { src: '../assets/anim-v0.1/swim.webm', loop: true, playMs: 3920, scale: 1.305 },
   wave: { src: '../assets/anim-v0.1/wave.webm', loop: false, playMs: 3330, scale: 1.305 },
   derived: { src: '../assets/anim-v0.1/idle-transparent.webm', loop: false, playMs: 3600, scale: 1.305 },
-  sleep: { src: '../assets/anim-v0.1/sleep_transparent.webm', loop: true, playMs: 3334, scale: 1.305 },
+  sleep: { src: '../assets/anim-v0.1/sleep_transparent.webm', loop: true, playMs: 3250, scale: 1.305 },
   // spray 素材整帧缩了 0.92 给水花留头顶空间，scale=1.305/0.92 补回人物大小
   spray: { src: '../assets/anim-v0.1/spray_transparent.webm', loop: false, playMs: 3380, scale: 1.418 },
   // poke/walk 素材画布 408x541，scale 按脚底锚点对齐 sleep/spray 的落点算出
@@ -4425,6 +4683,12 @@ const animationWarmup = Object.values(PET_ANIMATIONS).map((animation) => {
   return warm;
 });
 
+// 以静态图脚底 90% 为基准，按 contain 后的实际高度计算。
+const footOffsets = {"derived":-4.012,"picked":-4.012,"poke":-4.012,"sleep":-4.012,"spray":-7.823,"stretch":-4.012,"swim":-7.62,"thinking":-4.012,"walk":-3.503,"wave":-4.012,"yawn":-4.012};
+let playbackId = 0;
+function animationTransform(name, mirror = false) {
+  return 'translateY(' + footOffsets[name] + '%) scale(' + PET_ANIMATIONS[name].scale + ')' + (mirror ? ' scaleX(-1)' : '');
+}
 function playPetAnimation(name, options = {}) {
   const animation = PET_ANIMATIONS[name];
   if (!animation || !elements.petAnimation) return false;
@@ -4438,16 +4702,23 @@ function playPetAnimation(name, options = {}) {
   video.loop = hold || Boolean(animation.loop);
   video.muted = true;
   video.style.transformOrigin = '50% 50%';
-  video.style.transform = animation.scale ? `scale(${animation.scale})` : '';
+  const id = ++playbackId;
+  video.style.transform = animationTransform(name);
   video.src = animation.src;
   video.currentTime = 0;
-  video.classList.add('is-visible');
-  elements.petImage.classList.add('is-hidden');
+  video.onplaying = () => {
+    if (id !== playbackId) return;
+    video.onplaying = null;
+    video.classList.add('is-visible');
+    elements.petImage.classList.add('is-hidden');
+    rebuildHitMask();
+  };
   elements.petCharacter.classList.add('anim-preview');
   previewAnimation = name;
   if (name !== 'thinking') thinkingActive = false; // 被别的动作接管
   rebuildHitMask();
   video.play().catch(() => {
+    if (id !== playbackId) return;
     workingAnimationActive = false;
     stopPetAnimation();
   });
@@ -4465,9 +4736,10 @@ function stopPetAnimation(resume = true) {
   previewTimer = null;
   const video = elements.petAnimation;
   if (video) {
+    ++playbackId;
+    video.onplaying = null;
     video.pause();
     video.classList.remove('is-visible');
-    video.style.transform = '';
   }
   elements.petImage.classList.remove('is-hidden');
   elements.petCharacter.classList.remove('anim-preview');
@@ -4491,9 +4763,7 @@ const WALK_SPEED_PX_PER_SEC = 56;
 const WALK_TICK_MS = 50;
 
 function applyWalkTransform() {
-  const scale = PET_ANIMATIONS.walk.scale || 1;
-  elements.petAnimation.style.transform =
-    `scale(${scale})${walkDirection > 0 ? ' scaleX(-1)' : ''}`;
+  elements.petAnimation.style.transform = animationTransform('walk', walkDirection > 0);
 }
 
 function enterWalk(reason = 'manual', durationMs = 24000) {
@@ -4596,8 +4866,16 @@ function stopThinking() {
   }
 }
 
+function idleChoices(pool) {
+  const category = perceptionSituation?.category;
+  const calm = ['coding','writing','office','design'].includes(category);
+  const choices = pool.filter(a => !calm || ['sway','tilt','think','lean','nod'].includes(a.name));
+  const preferred = category === 'media' ? 'hum' : mode === 'night' ? 'dozey' : whaleMood() === '开心' ? 'dive' : 'sway';
+  return choices.map(a => a.name === preferred ? {...a, weight:a.weight*3} : a);
+}
 function canIdleAction() {
-  if (perceptionSituation?.quiet) return false;
+  if (perceptionSituation?.away || isPanelOpen() || pointerStart) return false;
+  if (isQuietTime()) return false;
   if (previewAnimation) return false;
   if (document.hidden || sleeping || dragging || petting || audioPlayer) return false;
   if (actionTimer) return false;
@@ -4619,7 +4897,7 @@ function scheduleIdleAction(delay) {
 }
 
 function playIdleAction(forcedName) {
-  const pool = IDLE_ACTIONS.filter((action) => !action.modes || action.modes.includes(mode));
+  const pool = idleChoices(IDLE_ACTIONS.filter((action) => !action.modes || action.modes.includes(mode)));
   if (!pool.length) {
     scheduleIdleAction(6000);
     return;
@@ -4642,7 +4920,7 @@ function playIdleAction(forcedName) {
     }
   }
   // 休息模式下偶尔自己散步一小段（真走路，见 enterWalk）
-  if (!forcedName && mode === 'rest' && Math.random() < 0.1 && enterWalk('auto', 14000)) {
+  if (!forcedName && mode === 'rest' && lastIdleAction !== 'walk' && pool.some(a => a.name === 'dive') && Math.random() < 0.1 && enterWalk('auto', 14000)) {
     lastIdleAction = 'walk';
     scheduleIdleAction(16000 + Math.random() * 8000);
     return;
@@ -4730,6 +5008,7 @@ function interactWithPet(event) {
 
   const zone = zoneAt(event.clientX, event.clientY);
   if (zone === 'head') {
+    rememberWhale('摸摸头');
     life.pats += 1;
     life.affinity = Math.min(100, life.affinity + 1);
   } else if (zone === 'tail') {
@@ -4775,7 +5054,7 @@ function beginLongPress() {
     elements.petCharacter.classList.add('petting');
     life.pats += 1;
     life.affinity = Math.min(100, life.affinity + 1);
-    saveLife();
+    rememberWhale('长按陪伴');
     showSpeech(line('longPat'), 3400);
   }, 650);
 }
@@ -4787,11 +5066,12 @@ function clearLongPress() {
 
 function startDrag(event) {
   if (event.button !== 0) return;
+  // 只屏蔽同一次手势产生的点击。
+  suppressClick = false;
   if (sleeping) {
     // 睡着时点她是叫醒，不是拖拽；这次点击也不要再触发被戳
     wakeUp();
     suppressClick = true;
-    setTimeout(() => { suppressClick = false; }, 220);
     return;
   }
   // 思考/伸懒腰中直接拎走：收起状态动作，继续走拖拽流程
@@ -4802,10 +5082,7 @@ function startDrag(event) {
   // 被戳/走路中允许点击穿透：连戳可以重播反应，走路中点她先停下被戳
   if (previewAnimation && previewAnimation !== 'poke' && previewAnimation !== 'walk') {
     if (workingAnimationActive) stopWorkingAnimation();
-    else stopPetAnimation();
-    suppressClick = true;
-    setTimeout(() => { suppressClick = false; }, 220);
-    return;
+    else stopPetAnimation(false);
   }
   clearTimeout(onboardTimer);
   clearIdleAction();
@@ -4824,6 +5101,12 @@ function startDrag(event) {
 
 function moveDrag(event) {
   if (!pointerStart) return;
+  // 窗口移动过程中偶尔会丢 pointerup；如果收到的移动事件已经
+  // 没有按键，说明鼠标已经松开，立即结束拖拽，避免粘在鼠标上。
+  if (event.buttons === 0) {
+    endDrag(event.pointerId);
+    return;
+  }
   const distance = Math.hypot(event.screenX - pointerStart.x, event.screenY - pointerStart.y);
   if (distance > 6) {
     dragMoved = true;
@@ -4856,8 +5139,15 @@ function moveDrag(event) {
   }
 }
 
-function finishDrag(event) {
-  if (!pointerStart || event.pointerId !== pointerStart.id) return;
+function endDrag(pointerId = null) {
+  if (!pointerStart) return;
+  if (pointerId !== null && pointerId !== pointerStart.id) return;
+  const captureId = pointerStart.id;
+  try {
+    if (elements.petCharacter.hasPointerCapture(captureId)) {
+      elements.petCharacter.releasePointerCapture(captureId);
+    }
+  } catch { /* ignore */ }
   const wasPetting = petting;
   clearLongPress();
   pointerStart = null;
@@ -4874,7 +5164,6 @@ function finishDrag(event) {
 
   if (wasPetting) {
     suppressClick = true;
-    setTimeout(() => { suppressClick = false; }, 320);
     return;
   }
 
@@ -4883,7 +5172,6 @@ function finishDrag(event) {
     clearTimeout(dragEndTimer);
     dragEndTimer = setTimeout(() => elements.petCharacter.classList.remove('landing'), 620);
     suppressClick = true;
-    setTimeout(() => { suppressClick = false; }, 320);
     if (velocity > 1100) {
       setTimeout(() => {
         shake();
@@ -4891,6 +5179,10 @@ function finishDrag(event) {
       }, 120);
     }
   }
+}
+
+function finishDrag(event) {
+  endDrag(event.pointerId);
 }
 
 /* ---------------- 点击穿透 ---------------- */
@@ -4946,7 +5238,15 @@ function rebuildHitMask() {
     const rect = source.getBoundingClientRect();
     if (rect.width > 0 && rect.height > 0) {
       try {
-        ctx.drawImage(source, rect.left, rect.top, rect.width, rect.height);
+        const ratio = source === video ? video.videoWidth / video.videoHeight : source.naturalWidth / source.naturalHeight;
+        const w = Math.min(rect.width, rect.height * ratio);
+        const h = w / ratio;
+        const left = rect.left + (rect.width - w) / 2;
+        if (source === video && previewAnimation === 'walk' && walkDirection > 0) {
+          ctx.translate(left * 2 + w, 0);
+          ctx.scale(-1, 1);
+        }
+        ctx.drawImage(source, left, rect.top + (rect.height - h) / 2, w, h);
       } catch {
         // 视频帧还没准备好时沿用静态图轮廓
       }
@@ -5172,8 +5472,13 @@ elements.petCharacter.addEventListener('pointerdown', startDrag);
 elements.petCharacter.addEventListener('pointermove', moveDrag);
 elements.petCharacter.addEventListener('pointerup', finishDrag);
 elements.petCharacter.addEventListener('pointercancel', finishDrag);
+// 窗口被拖动时 pointerup 可能落在窗口外，补全局兜底，避免拖拽状态卡住。
+document.addEventListener('pointerup', finishDrag, true);
+document.addEventListener('pointercancel', finishDrag, true);
+window.addEventListener('blur', () => endDrag());
 elements.petCharacter.addEventListener('click', schedulePetClick);
 elements.petCharacter.addEventListener('dblclick', () => {
+  if (suppressClick) return;
   clearTimeout(clickTimer);
   openQuickTalk();
 });
@@ -5947,8 +6252,8 @@ async function initialize() {
     }
     try {
       await openQuickTalk();
-      showSpeech('我在，开始听你说。', 2600);
       await beginContinuousVoice();
+      if (isRecording) showSpeech('我在，开始听你说。', 2600);
       console.log(`[local-wake] continuous active=${continuousVoiceActive}`);
     } catch (error) {
       console.log(`[local-wake] start failed: ${error?.message || error}`);
@@ -6047,14 +6352,14 @@ async function initialize() {
   });
   window.pet.onReminder((reminder) => {
     const text = reminder?.text && reminder.text !== '时间到了。' ? reminder.text : '时间到了。';
-    if (perceptionSituation?.quiet) {
+    if (isQuietTime() || reminderDrainTimer) {
       deferReminder('timer', reminder, text);
       return;
     }
     displayTimerReminder(text);
   });
   window.pet.onScheduleReminder((reminder) => {
-    if (perceptionSituation?.quiet) {
+    if (isQuietTime() || reminderDrainTimer) {
       // 会议中先收下，不响铃；并立即 ack，避免日程桥接重复推送。
       window.pet.ackScheduleReminder(reminder.id).catch(() => {});
       deferReminder('schedule', reminder, '');
@@ -6106,7 +6411,7 @@ async function initialize() {
         life.localWake = false;
         saveLife();
         if (elements.localWakeEnabled) elements.localWakeEnabled.checked = false;
-        updateLocalWakeStatus('本地唤醒启动失败，检查 Windows 中文语音组件。', true);
+    updateLocalWakeStatus('本地唤醒启动失败，检查 Vosk 离线唤醒组件。', true);
       }
     }).catch(() => {});
   }
@@ -6131,8 +6436,8 @@ if (new URLSearchParams(window.location.search).has('dev')) {
     },
     action: (name) => playIdleAction(name),
     setControl: (value) => setControlEnabled(value, { announce: false }),
-    control: (type, args = {}) => { handleActionCommand({ type, args, label: '测试动作', confirm: false }, 'chat'); },
-    controlConfirm: (type, args = {}) => { handleActionCommand({ type, args, label: '测试动作', confirm: true }, 'chat'); },
+    control: (type, args = {}) => { handleRequest({ actions: [{ type, args, label: '测试动作', confirm: false }] }, 'chat'); },
+    controlConfirm: (type, args = {}) => { handleRequest({ actions: [{ type, args, label: '测试动作', confirm: true }] }, 'chat'); },
   closeDesk,
   sleep: () => goToSleep(false),
   wake: () => wakeUp(false),
@@ -6175,4 +6480,3 @@ if (new URLSearchParams(window.location.search).has('dev')) {
 initialize().catch((error) => {
   console.error('初始化失败', error);
 });
-

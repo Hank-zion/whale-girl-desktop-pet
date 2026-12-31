@@ -40,10 +40,10 @@
 
   // Optional polite / pet-name lead-ins and sentence-final particles.
   var LEAD =
-    '(?:(?:你好|嗨|嘿|小深|鲸小深|大肥鱼|大肥魚|肥鱼|请|麻烦|帮我|帮忙|给我|可以|能不能|能否|能|我想要|我想|我要)' +
+    '(?:(?:你好|嗨|嘿|小深|鲸小深|大肥鱼|大肥魚|肥鱼|请你|请|麻烦你|麻烦|你能不能|你能|帮我|帮忙|给我|可以|能不能|能否|能|我想要|我想|我要)' +
     '\\s*[,，。.!！?？~～、]?\\s*)*';
   var TAIL =
-    '(?:\\s*(?:吧|呀|啊|哦|呗|嘛|一下|谢谢|多谢|好吗|可以吗|行吗|please|thanks|thank\\s+you))?';
+    '(?:\\s*(?:吧|呀|啊|哦|呗|嘛|一下|谢谢|多谢|好吗|吗|可以吗|行吗|please|thanks|thank\\s+you))?';
 
   function full(core) {
     return new RegExp('^' + LEAD + '(?:' + core + ')' + TAIL + '$', 'i');
@@ -270,7 +270,7 @@
   );
   var TASK_EN = new RegExp(
     '^' + LEAD +
-      '(?:add\\s+(?:a\\s+)?task|add\\s+to\\s+(?:my\\s+)?to-?do|todo|note)' +
+      '(?:add\\s+(?:a\\s+)?task|add\\s+to\\s+(?:my\\s+)?to-?do|todo\\b|note\\b)' +
       '\\s*(?:[:：,，\\-]\\s*)?(.+)$',
     'i'
   );

@@ -23,7 +23,8 @@
 - **应用启动**：
   - 自动扫描开始菜单、桌面、UWP 和 Steam 入口
   - 说“打开微信”“打开 Steam”即可
-- **电脑控制**：打开应用、打开 URL、音量、锁屏、截图、最小化窗口（需手动开启）
+- **电脑控制**：打开应用并核验前台窗口、打开 URL、读取/调节系统音量并读回确认、媒体键、锁屏、截图、最小化/检查窗口（需手动开启）
+- **本地文档**：在“文档\鲸小深”本层查找 TXT / MD / DOCX，可按关键词、日期和正文线索筛选；可选择仅本地摘录，或经确认后发送给 DeepSeek 总结
 - **桌面状态**：agent 状态、工作动画、摸头、拖拽、待机小动作
 - **可选组件**：外部日程表桥接（不包含在仓库内）
 
@@ -54,7 +55,7 @@ npm run dev
 
 ```bash
 npm run check      # JavaScript 语法检查
-npm test           # 40 个单元测试
+npm test           # 185 个单元测试
 npm run dev        # 开发模式
 npm run dist       # 打包 Windows x64 portable
 ```
@@ -120,34 +121,26 @@ Ctrl + Alt + V
 
 ### 本地唤醒（实验）
 
-设置 → 连接与语音 → **本地唤醒（实验）**。
+设置 → 连接与语音 → **Vosk 离线唤醒（实验）**。
 
 开启后：
 
-- 使用 Windows 本地中文语音识别，只监听“鲸小深”/“小深”
+- 使用内置的 Vosk 中文小模型在本机识别，只监听“大肥鱼”
 - 待机音频不上传云端
 - 识别到唤醒词后进入持续对话
 - 不再产生“每段人声都上传 ASR”的隐性费用
 
+实现说明：
+
+- 打包版使用 `src/vosk-wake/vosk-wake.exe` 和 `assets/vosk-model-small-cn-0.22/` 自带的离线组件，不依赖本机 Python
+- 识别采用精确文本匹配、逐词置信度门槛（0.8）和二次确认，减少音乐和交谈中的误唤醒
+- 独立唤醒组件缺失时，开发版会回退到 `python src/vosk-wake.py`；可用 `PET_VOSK_PYTHON` 指定 Python 解释器
+
 限制：
 
-- 依赖 Windows 中文语音组件
-- 唤醒词识别准确率取决于系统和麦克风
+- 唤醒词识别准确率取决于麦克风和环境噪声
 - 本地识别期间会占用少量 CPU
 - 识别不到时仍可点麦克风或按 `Ctrl + Alt + V`
-
-容错：SAPI 经常把“鲸小深”听成“鲸小生 / 金小深”这类同音词，
-`local-wake.cs` 会把同音词也放进语法、并检查识别结果的全部备选
-（`Alternates`）；被拒识的结果里如果出现本词或三字以上同音词，
-也会直接唤醒。日志里的 `REJECT:` 行会同时打出备选结果，
-`WAKE:` 行带 `(homophone)` / `(rejected)` 标记说明是哪条路唤醒的。
-
-重新编译 `local-wake.exe`（改动 `local-wake.cs` 后需要这一步，
-在 Visual Studio 的开发者命令提示符里执行）：
-
-```bat
-csc /target:exe /reference:System.Speech.dll /out:src\local-wake.exe src\local-wake.cs
-```
 
 ## 应用扫描
 
@@ -246,13 +239,15 @@ release/win-unpacked/
 
 项目使用 `electron-builder`，`npmRebuild: false`，依赖 `active-win` 的 N-API 预编译二进制。
 
+`npm run dist` 会先调用 Windows 自带的 .NET Framework `csc.exe`，由 `src/pet-desktop.cs` 重新编译 `src/pet-desktop.exe` 桌面助手，再打包 portable exe。
+
 ## 测试
 
 ```bash
 npm test
 ```
 
-当前 **40 个测试**，覆盖动作解析、窗口动作、DeepSeek 请求和人格文本。
+当前 **185 个测试**，覆盖动作解析、窗口与桌面控制核验、音量读回、请求规划、文档查找与总结、DeepSeek 请求和人格文本等。
 
 UI 冒烟测试需要桌面环境：
 
@@ -271,6 +266,17 @@ src/
   persona.js        人格与台词
   action-parser.js  本地语音/文字动作解析
   action-win.js     Windows 动作执行
+  request-plan.js   自然语言请求规划与确认
+  desktop-api.js    Windows 桌面助手的调用封装
+  volume-control.js 系统音量操作与读回核验
+  window-check.js   前台窗口与应用窗口核验
+  report-files.js   本地文档读取
+  report-search.js  本地文档查找
+  report-docx.js    DOCX 文本提取
+  report-summary.js 本地摘录 / DeepSeek 文档总结
+  pet-desktop.cs    Windows 桌面助手源码（编译为 pet-desktop.exe）
+  vosk-wake.py      Vosk 离线唤醒脚本
+  vosk-wake/        独立封装的离线唤醒助手（打包版使用）
   index.html
   styles.css
 assets/

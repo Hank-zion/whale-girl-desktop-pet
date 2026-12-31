@@ -6,6 +6,8 @@ const path = require('node:path');
 const { EventEmitter } = require('node:events');
 const { ACTION_DEFS, validateAction, executeAction } = require('../src/action-win');
 
+const verifyApp = async ({label}) => ({ ok:true, verified:true, message:label + '窗口已在前台。' });
+
 function fakeSpawn(config = {}) {
   const calls = [];
   const spawn = (command, args, options = {}) => {
@@ -280,7 +282,7 @@ test('open_app launches only the fixed command table', async () => {
 
   for (const [app, target] of Object.entries(expected)) {
     const { spawn, calls } = fakeSpawn();
-    const result = await executeAction({ type: 'open_app', args: { app } }, { spawn });
+    const result = await executeAction({ type: 'open_app', args: { app } }, { spawn, verifyApp });
 
     assert.equal(result.ok, true, app);
     assert.equal(calls.length, 1);
@@ -298,7 +300,7 @@ test('open_app uses a known install path when available', async () => {
   const expected = path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Tencent', 'Weixin', 'Weixin.exe');
   const result = await executeAction(
     { type: 'open_app', args: { app: 'wechat' } },
-    { spawn, fs: { existsSync: (candidate) => candidate === expected }, path }
+    { spawn, verifyApp, fs: { existsSync: (candidate) => candidate === expected }, path }
   );
 
   assert.equal(result.ok, true);
@@ -339,9 +341,8 @@ test('open_app reports spawn failures without throwing', async () => {
     { type: 'open_app', args: { app: 'chrome' } },
     { spawn: nonZero.spawn }
   );
-  // GUI apps may exit non-zero when another instance is already running; the
-  // launch itself still succeeded.
-  assert.equal(nonZeroResult.ok, true);
+  // The fixed cmd.exe launcher returned an error, even though spawn succeeded.
+  assert.equal(nonZeroResult.ok, false);
 
   const throwing = await executeAction(
     { type: 'open_app', args: { app: 'chrome' } },
@@ -399,43 +400,17 @@ test('open_url reports shell failures and missing dependencies', async () => {
   assert.match(missing.error, /打开链接/);
 });
 
-test('volume uses a constant PowerShell keybd_event script for each direction', async () => {
-  const cases = [
-    ['up', '0xAF'],
-    ['down', '0xAE'],
-    ['mute', '0xAD']
-  ];
-
-  for (const [direction, vk] of cases) {
-    const { spawn, calls } = fakeSpawn();
-    const result = await executeAction(
-      { type: 'volume', args: { direction } },
-      { spawn }
-    );
-
-    assert.equal(result.ok, true, direction);
-    assert.equal(calls.length, 1);
-    assert.equal(calls[0].command, 'powershell.exe');
-    assert.deepEqual(calls[0].args.slice(0, 6), [
-      '-NoLogo',
-      '-NoProfile',
-      '-NonInteractive',
-      '-WindowStyle',
-      'Hidden',
-      '-Command'
-    ]);
-    assert.equal(calls[0].args.length, 7);
-
-    const script = calls[0].args[6];
-    assert.match(script, /keybd_event/);
-    assert.match(script, /user32\.dll/);
-    assert.match(script, new RegExp(`${vk}, 0, 0`));
-    assert.match(script, new RegExp(`${vk}, 0, 2`));
-    assert.doesNotMatch(script, /\$\{/);
+test('volume delegates only validated requests to the endpoint checker', async () => {
+  const calls = [];
+  const controlVolume = async direction => { calls.push(direction); return {ok:true,verified:true}; };
+  for (const direction of ['up','down','mute','invalid']) {
+    const result = await executeAction({type:'volume',args:{direction}},{controlVolume});
+    assert.equal(result.ok, direction !== 'invalid');
   }
+  assert.deepEqual(calls, ['up','down','mute']);
 });
 
-test('media uses a constant PowerShell keybd_event script for each command', async () => {
+test('media routes each validated key to the Windows helper', async () => {
   const cases = [
     ['play_pause', '0xB3'],
     ['next', '0xB0'],
@@ -450,11 +425,11 @@ test('media uses a constant PowerShell keybd_event script for each command', asy
     );
 
     assert.equal(result.ok, true, command);
-    assert.equal(calls[0].command, 'powershell.exe');
-    const script = calls[0].args[calls[0].args.length - 1];
-    assert.match(script, /keybd_event/);
-    assert.match(script, new RegExp(`${vk}, 0, 0`));
-    assert.match(script, new RegExp(`${vk}, 0, 2`));
+    assert.match(calls[0].command, /pet-desktop\.exe$/);
+    assert.deepEqual(calls[0].args,['media-'+command]);
+    const native = require('node:fs').readFileSync(path.join(__dirname,'../src/pet-desktop.cs'),'utf8');
+    assert.ok(native.includes('case "media-'+command+'": result=Media('+vk+')'));
+    assert.ok(native.includes('keybd_event(key,0,0,') && native.includes('keybd_event(key,0,2,'));
   }
 });
 
@@ -492,16 +467,13 @@ test('lock uses rundll32 only and reports failures', async () => {
   assert.equal(missing.ok, false);
 });
 
-test('minimize_all uses the constant Shell.Application COM script', async () => {
+test('minimize_all invokes only the desktop operation', async () => {
   const { spawn, calls } = fakeSpawn();
   const result = await executeAction({ type: 'minimize_all' }, { spawn });
 
   assert.equal(result.ok, true);
-  assert.equal(calls[0].command, 'powershell.exe');
-  const script = calls[0].args[calls[0].args.length - 1];
-  assert.match(script, /Shell\.Application/);
-  assert.match(script, /MinimizeAll\(\)/);
-  assert.doesNotMatch(script, /\$\{/);
+  assert.match(calls[0].command, /pet-desktop\.exe$/);
+  assert.deepEqual(calls[0].args,['desktop']);
 
   const failing = fakeSpawn({ code: 1 });
   const failedResult = await executeAction(

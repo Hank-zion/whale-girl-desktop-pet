@@ -38,7 +38,7 @@
       </div>
 
       <form id="chatForm" class="chat-form">
-        <textarea id="chatInput" rows="1" maxlength="4000" placeholder="和鲸小深说点什么…" aria-label="聊天内容"></textarea>
+        <textarea id="chatInput" rows="1" maxlength="4000" placeholder="和鲸小深聊聊…" aria-label="聊天内容"></textarea>
         <button id="sendButton" class="send-button" type="submit" title="发送" aria-label="发送消息">
           <svg viewBox="0 0 24 24"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
         </button>
@@ -152,7 +152,7 @@
         <p id="hotwordStatus" class="field-help">开启后麦克风常开，按 ASR 计费；隐藏到托盘会暂停。</p>
 
         <label class="voice-check hotword-check"><input id="localWakeEnabled" type="checkbox"> Vosk 离线唤醒（实验）</label>
-        <p id="localWakeStatus" class="field-help">本地识别“鲸小深 / 小深”，待机音频不上传；唤醒后进入持续对话。需要本机 Vosk 中文模型和 Python 环境。</p>
+        <p id="localWakeStatus" class="field-help">本地识别“大肥鱼”，待机音频不上传；唤醒后进入持续对话。已内置 Vosk 中文模型和离线唤醒组件。</p>
 
         <label class="field-label" for="micSensitivity">麦克风灵敏度</label>
         <select id="micSensitivity" aria-label="麦克风灵敏度">
@@ -293,7 +293,7 @@
         <button id="quickMic" class="quick-icon" type="button" title="点击说话" aria-label="语音输入">
           <svg viewBox="0 0 24 24"><path d="M12 3a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3Z"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M9 21h6"/></svg>
         </button>
-        <input id="quickInput" type="text" maxlength="2000" placeholder="直接和鲸小深说…" autocomplete="off" aria-label="直接对话内容">
+        <input id="quickInput" type="text" maxlength="2000" placeholder="输入消息…" autocomplete="off" aria-label="直接对话内容">
         <button id="quickSpeakToggle" class="quick-icon" type="button" title="语音回复" aria-label="切换语音回复">
           <svg viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9H4Z"/><path d="M16 9a4 4 0 0 1 0 6"/></svg>
         </button>
@@ -398,9 +398,9 @@
 
   <div id="controlConfirm" class="control-confirm is-hidden" role="dialog" aria-modal="true" aria-labelledby="controlConfirmTitle">
     <div class="control-confirm-card">
-      <span class="control-confirm-kicker">她请求操作电脑</span>
+      <span class="control-confirm-kicker">鲸小深请求确认</span>
       <strong id="controlConfirmTitle"></strong>
-      <p id="controlConfirmDetail"></p>
+      <p id="controlConfirmDetail" style="max-height: 34vh; overflow-y: auto"></p>
       <div class="control-confirm-actions">
         <button id="controlCancel" class="text-button" type="button">取消</button>
         <button id="controlAllow" class="primary-button" type="button">允许</button>
@@ -409,6 +409,7 @@
   </div>
 
   <script src="action-parser.js" defer></script>
+  <script src="request-plan.js" defer></script>
   <script src="renderer.js" defer></script>
 </body>
 </html>
